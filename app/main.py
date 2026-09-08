@@ -1,11 +1,18 @@
 from fastapi import FastAPI
 
-app = FastAPI(title="Credly Server")
+from app.infrastructure.settings import Settings, get_settings
+from app.presentation.http.routes import create_system_router
 
-@app.get("/")
-def read_root():
-    return {"status": "ok"}
 
-@app.get("/health")
-def health_check():
-    return {"status": "healthy"}
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the HTTP application and connect its concrete dependencies."""
+    app_settings = settings or get_settings()
+    application = FastAPI(
+        title=app_settings.app_name,
+        version=app_settings.app_version,
+    )
+    application.include_router(create_system_router())
+    return application
+
+
+app = create_app()
