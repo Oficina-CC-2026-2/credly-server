@@ -1,7 +1,7 @@
 # Credly Server
 
-API do Credly em FastAPI, executada pelo Uvicorn e organizada pela direção das
-dependências da Clean Architecture.
+API do Credly em FastAPI, executada pelo Uvicorn, gerenciada pelo uv e
+organizada pela direção das dependências da Clean Architecture.
 
 ## Estrutura
 
@@ -19,20 +19,24 @@ regras de negócio, `domain` e `application` não contêm módulos artificiais p
 os endpoints técnicos. `app/main.py` conecta as implementações concretas e
 expõe `app`, o ponto de entrada consumido pelo Uvicorn.
 
+## Pré-requisito
+
+Instale o [uv](https://docs.astral.sh/uv/getting-started/installation/). O uv
+instala a versão correta do Python, cria o ambiente virtual e sincroniza as
+dependências registradas em `pyproject.toml` com as versões de `uv.lock`.
+
 ## Execução local
 
-Crie um ambiente virtual e instale as dependências:
+Sincronize o ambiente, incluindo as dependências de desenvolvimento:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-dev.txt
+uv sync --locked
 ```
 
 Inicie o servidor com recarga automática:
 
 ```bash
-uvicorn app.main:app --reload
+uv run --no-sync uvicorn app.main:app --reload
 ```
 
 A API ficará disponível em `http://localhost:8000`. A documentação interativa
@@ -51,5 +55,5 @@ banco. Esses valores podem ser sobrescritos por `POSTGRES_USER`,
 ## Testes
 
 ```bash
-pytest
+uv run --no-sync pytest
 ```
