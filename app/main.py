@@ -11,6 +11,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title=app_settings.app_name,
         version=app_settings.app_version,
     )
+    from app.presentation.http.test_s1_06_router import router as s1_06_router
+    application.include_router(s1_06_router)
     application.include_router(create_system_router())
     return application
 

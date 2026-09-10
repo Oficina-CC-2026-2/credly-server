@@ -10,8 +10,8 @@ class Settings(BaseSettings):
     # PostgreSQL (Banco de Dados para o Multi-tenant)
     postgres_user: str = "credly"
     postgres_password: str = "credly"
-    postgres_host: str = "localhost"
-    postgres_port: str = "5433"
+    postgres_host: str = "db"
+    postgres_port: str = "5432"
     postgres_db: str = "credly"
 
     @property
