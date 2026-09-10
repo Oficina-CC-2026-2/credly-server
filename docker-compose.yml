@@ -16,7 +16,7 @@ services:
     container_name: credly-db
     restart: always
     ports:
-      - "5432:5432"
+      - "5433:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-credly}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-credly}
