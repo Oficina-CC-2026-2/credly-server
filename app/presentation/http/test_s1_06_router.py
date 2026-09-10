@@ -1,19 +1,14 @@
 from typing import AsyncGenerator
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.middleware.tenant_context import set_tenant_context, tenant_context
 from app.db.postgres.models import User, UserRole
 from app.db.repository import BaseRepository
-from app.core.middleware.tenant_context import set_tenant_context
 from app.infrastructure.settings import get_settings
+from app.db.session import async_session_factory
 
-# ==============================================================================
-# MOCK - Sessão do Banco de Dados
-# Como a issue não envolve criar a engine principal, criamos um mock simples aqui
-# ==============================================================================
 settings = get_settings()
-engine = create_async_engine(settings.async_database_url)
-async_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 async def get_db_session_mock() -> AsyncGenerator[AsyncSession, None]:
     async with async_session_factory() as session:
@@ -37,7 +32,7 @@ async def list_users_from_tenant(session: AsyncSession = Depends(get_db_session_
     """
     CRITÉRIO DE ACEITE: Query de entidade multi-tenant sem filtro manual já vem filtrada pelo tenant do token
     """
-    repo = UserRepository(User, session)
+    repo = BaseRepository(User, session)
     # Observe que não usamos `.where(tenant_id=...)` aqui. O repositório faz sozinho.
     result = await session.execute(repo._base_query())
     users = result.scalars().all()
@@ -49,7 +44,7 @@ async def get_user_by_id(user_id: str, session: AsyncSession = Depends(get_db_se
     """
     CRITÉRIO DE ACEITE: Buscar por ID um registro de outro tenant devolve 404 (anti IDOR)
     """
-    repo = UserRepository(User, session)
+    repo = BaseRepository(User, session)
     return await repo.get_by_id(user_id)
 
 
@@ -62,7 +57,7 @@ async def create_user_with_malicious_payload(
     CRITÉRIO DE ACEITE: tenant_id no body é ignorado em favor do token
     Simulando um body que tenta forçar a criação no tenant recebido por parâmetro.
     """
-    repo = UserRepository(User, session)
+    repo = BaseRepository(User, session)
     import uuid
     random_id = str(uuid.uuid4())[:8]
     payload = {
