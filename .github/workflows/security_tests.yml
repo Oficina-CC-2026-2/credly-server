@@ -1,0 +1,62 @@
+name: Security Integration Tests (S1-08)
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+
+jobs:
+  security-tests:
+    name: Run Tenant Isolation & RBAC Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: credly
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: credly
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest httpx
+
+      - name: Run Migrations (Alembic)
+        env:
+          CREDLY_POSTGRES_HOST: localhost
+          CREDLY_POSTGRES_PORT: 5433
+          CREDLY_POSTGRES_USER: credly
+          CREDLY_POSTGRES_PASSWORD: password
+          CREDLY_POSTGRES_DB: credly
+        run: |
+          alembic upgrade head
+
+      - name: Run Security Test Suite
+        env:
+          CREDLY_POSTGRES_HOST: localhost
+          CREDLY_POSTGRES_PORT: 5433
+          CREDLY_POSTGRES_USER: credly
+          CREDLY_POSTGRES_PASSWORD: password
+          CREDLY_POSTGRES_DB: credly
+        run: |
+          pytest tests/security/test_tenant_isolation.py -v
