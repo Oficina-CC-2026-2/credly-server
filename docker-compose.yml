@@ -10,7 +10,7 @@ services:
     environment:
       CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
       CREDLY_REDIS_URL: redis://redis:6379/0
-      CREDLY_JWT_SECRET: ${CREDLY_JWT_SECRET:?Configure CREDLY_JWT_SECRET}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-${CREDLY_JWT_SECRET:?Configure JWT_SECRET_KEY}}
     depends_on:
       redis:
         condition: service_healthy

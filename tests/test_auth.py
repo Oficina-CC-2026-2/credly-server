@@ -39,7 +39,7 @@ async def environment(active=True):
         session.add(user)
         await session.commit()
     redis = FakeRedis()
-    app = create_app(Settings(jwt_secret=SECRET))
+    app = create_app(Settings(jwt_secret=SECRET, _env_file=None))
     app.state.sessions = sessions
     app.state.login_limiter = LoginRateLimiter(redis)
     app.state.login_use_case = build_login(app.state.settings, sessions, app.state.login_limiter)
@@ -176,11 +176,17 @@ def test_email_unique_across_tenants():
     async def scenario():
         async with environment() as (_, app, _, user):
             async with app.state.sessions() as session:
+                # Same email, different tenant -> Should succeed
                 tenant = Tenant(name="Other", cnpj="11111111111111", plan="test")
                 session.add(tenant)
                 await session.flush()
                 session.add(User(id=uuid4(), tenant_id=tenant.id, name="Other", email=f" {EMAIL.upper()} ",
-                                 password_hash=PASSWORD_HASH, role="gestor"))
+                                 password_hash=PASSWORD_HASH, role="colaborador"))
+                await session.commit()
+
+                # Same email, same tenant -> Should fail
+                session.add(User(id=uuid4(), tenant_id=user.tenant_id, name="Duplicate", email=f" {EMAIL.upper()} ",
+                                 password_hash=PASSWORD_HASH, role="colaborador"))
                 with pytest.raises(IntegrityError):
                     await session.commit()
     asyncio.run(scenario())
@@ -188,7 +194,7 @@ def test_email_unique_across_tenants():
 
 def test_short_secret_rejected():
     with pytest.raises(ValueError):
-        Settings(jwt_secret="short")
+        Settings(jwt_secret="short", _env_file=None)
 
 
 @pytest.mark.parametrize("error", [OSError("connection refused"), TimeoutError(),
@@ -205,7 +211,7 @@ def test_database_failure_does_not_expose_details(error):
 
 def test_lifespan_wires_database_and_closes_resources():
     async def scenario():
-        app = create_app(Settings(jwt_secret=SECRET, database_url="sqlite+aiosqlite://"))
+        app = create_app(Settings(jwt_secret=SECRET, database_url="sqlite+aiosqlite://", _env_file=None))
         redis = FakeRedis()
         with patch("app.main.Redis.from_url", return_value=redis):
             async with app.router.lifespan_context(app):
@@ -221,7 +227,7 @@ def test_lifespan_wires_database_and_closes_resources():
 
 def test_missing_configuration_returns_503():
     async def scenario():
-        app = create_app(Settings(jwt_secret=None, database_url=None))
+        app = create_app(Settings(jwt_secret=None, database_url=None, _env_file=None))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             assert (await login(client)).status_code == 503
     asyncio.run(scenario())

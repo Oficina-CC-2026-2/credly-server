@@ -1,13 +1,9 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
-from uuid import uuid4
-
-import jwt
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.application.auth import AuthUnavailable, Tokens
+from app.application.auth import AuthUnavailable
 from app.domain.auth import AuthUser
 from app.infrastructure.models import User
 from app.infrastructure.security import DUMMY_PASSWORD_HASH, verify_password
@@ -37,20 +33,5 @@ class Argon2PasswordVerifier:
                                        password_hash if password_hash is not None else DUMMY_PASSWORD_HASH)
 
 
-class JwtTokenIssuer:
-    def __init__(self, secret: str, issuer: str, audience: str):
-        self._secret = secret
-        self.issuer = issuer
-        self.audience = audience
-
-    def issue(self, user: AuthUser) -> Tokens:
-        now = datetime.now(timezone.utc)
-        claims = {"sub": str(user.id), "tenant_id": str(user.tenant_id), "role": user.role,
-                  "iat": now, "iss": self.issuer, "aud": self.audience}
-
-        def token(kind: str, seconds: int) -> str:
-            return jwt.encode({**claims, "exp": now + timedelta(seconds=seconds),
-                               "type": kind, "jti": str(uuid4())},
-                              self._secret, algorithm="HS256")
-
-        return Tokens(access_token=token("access", 1800), refresh_token=token("refresh", 604800))
+# Compatibility for callers of the original login issuer.
+from app.infrastructure.tokens import TokenService as JwtTokenIssuer

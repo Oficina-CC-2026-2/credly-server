@@ -8,8 +8,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.infrastructure.settings import Settings, get_settings
 from app.application.auth import Login
-from app.infrastructure.auth import Argon2PasswordVerifier, JwtTokenIssuer, SqlAlchemyUserRepository
+from app.application.tokens import AuthenticateToken
+from app.application.session import GetMe, Logout, RefreshSession
+from app.infrastructure.tokens import TokenService
+from app.infrastructure.auth import Argon2PasswordVerifier, SqlAlchemyUserRepository
 from app.infrastructure.rate_limit import LoginRateLimiter
+from app.infrastructure.session import RedisTokenDenylist, SqlAlchemyUserByIdRepository
 from app.presentation.http.auth import router as auth_router
 from app.presentation.http.routes import create_system_router
 
@@ -19,7 +23,7 @@ def build_login(settings: Settings, sessions: async_sessionmaker | None,
     if sessions is None or settings.jwt_secret is None:
         return None
     return Login(SqlAlchemyUserRepository(sessions), Argon2PasswordVerifier(),
-                 JwtTokenIssuer(settings.jwt_secret.get_secret_value(),
+                 TokenService(settings.jwt_secret.get_secret_value(),
                                 settings.jwt_issuer, settings.jwt_audience), limiter)
 
 
@@ -40,6 +44,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.login_use_case = build_login(
             app_settings, application.state.sessions, application.state.login_limiter,
         )
+        # S1-04: session use-cases (refresh, logout, /me)
+        token_service = (
+            TokenService(app_settings.jwt_secret.get_secret_value(),
+                         app_settings.jwt_issuer, app_settings.jwt_audience)
+            if app_settings.jwt_secret is not None else None
+        )
+        denylist = RedisTokenDenylist(redis)
+        application.state.refresh_use_case = (
+            RefreshSession(token_service, denylist) if token_service else None
+        )
+        application.state.logout_use_case = (
+            Logout(token_service, denylist) if token_service else None
+        )
+        application.state.get_me_use_case = (
+            GetMe(SqlAlchemyUserByIdRepository(application.state.sessions))
+            if application.state.sessions else None
+        )
         try:
             yield
         finally:
@@ -49,9 +70,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application = FastAPI(title=app_settings.app_name, version=app_settings.app_version,
                           lifespan=lifespan)
+    application.state.authenticate_token = (
+        AuthenticateToken(TokenService(app_settings.jwt_secret.get_secret_value(),
+                                      app_settings.jwt_issuer, app_settings.jwt_audience))
+        if app_settings.jwt_secret is not None else None
+    )
     application.state.settings = app_settings
     application.state.sessions = None
     application.state.login_use_case = None
+    application.state.refresh_use_case = None
+    application.state.logout_use_case = None
+    application.state.get_me_use_case = None
 
     @application.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
