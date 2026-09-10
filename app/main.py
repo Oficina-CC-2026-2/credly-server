@@ -1,17 +1,68 @@
-from fastapi import FastAPI
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.infrastructure.settings import Settings, get_settings
+from app.application.auth import Login
+from app.infrastructure.auth import Argon2PasswordVerifier, JwtTokenIssuer, SqlAlchemyUserRepository
+from app.infrastructure.rate_limit import LoginRateLimiter
+from app.presentation.http.auth import router as auth_router
 from app.presentation.http.routes import create_system_router
+
+
+def build_login(settings: Settings, sessions: async_sessionmaker | None,
+                limiter: LoginRateLimiter) -> Login | None:
+    if sessions is None or settings.jwt_secret is None:
+        return None
+    return Login(SqlAlchemyUserRepository(sessions), Argon2PasswordVerifier(),
+                 JwtTokenIssuer(settings.jwt_secret.get_secret_value(),
+                                settings.jwt_issuer, settings.jwt_audience), limiter)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the HTTP application and connect its concrete dependencies."""
     app_settings = settings or get_settings()
-    application = FastAPI(
-        title=app_settings.app_name,
-        version=app_settings.app_version,
-    )
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        engine = None
+        redis = Redis.from_url(app_settings.redis_url.get_secret_value(),
+                               socket_connect_timeout=2, socket_timeout=2)
+        application.state.login_limiter = LoginRateLimiter(redis)
+        if app_settings.database_url:
+            engine = create_async_engine(app_settings.database_url.get_secret_value(),
+                                         hide_parameters=True, pool_pre_ping=True)
+            application.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
+        application.state.login_use_case = build_login(
+            app_settings, application.state.sessions, application.state.login_limiter,
+        )
+        try:
+            yield
+        finally:
+            await redis.aclose()
+            if engine is not None:
+                await engine.dispose()
+
+    application = FastAPI(title=app_settings.app_name, version=app_settings.app_version,
+                          lifespan=lifespan)
+    application.state.settings = app_settings
+    application.state.sessions = None
+    application.state.login_use_case = None
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        # FastAPI's default validation response includes the raw rejected input.
+        return JSONResponse(status_code=422, content={"detail": [
+            {"loc": list(error["loc"]), "msg": error["msg"], "type": error["type"]}
+            for error in exc.errors()
+        ]})
+
     application.include_router(create_system_router())
+    application.include_router(auth_router)
     return application
 
 

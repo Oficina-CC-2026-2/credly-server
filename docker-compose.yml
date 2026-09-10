@@ -6,8 +6,14 @@ services:
       - "8000:8000"
     volumes:
       - ./app:/code/app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
+      CREDLY_REDIS_URL: redis://redis:6379/0
+      CREDLY_JWT_SECRET: ${CREDLY_JWT_SECRET:?Configure CREDLY_JWT_SECRET}
     depends_on:
+      redis:
+        condition: service_healthy
       db:
         condition: service_healthy
 
@@ -29,5 +35,19 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
 volumes:
+  redis_data:
   postgres_data:
