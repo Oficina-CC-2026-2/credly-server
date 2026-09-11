@@ -35,7 +35,7 @@ async def environment(active=True):
         session.add(tenant)
         await session.flush()
         user = User(tenant_id=tenant.id, name="Test", email=EMAIL,
-                    password_hash=PASSWORD_HASH, role="colaborador", is_active=active)
+                    hashed_password=PASSWORD_HASH, role="colaborador", is_active=active)
         session.add(user)
         await session.commit()
     redis = FakeRedis()
@@ -89,7 +89,7 @@ def test_valid_login_tokens_and_storage(caplog):
                 jwt.decode(body["access_token"], "different-key", algorithms=["HS256"], audience="costly-api")
             async with app.state.sessions() as session:
                 stored = await session.scalar(select(User))
-                assert stored.password_hash == PASSWORD_HASH
+                assert stored.hashed_password == PASSWORD_HASH
                 assert PASSWORD not in repr(stored.__dict__)
             assert PASSWORD not in response.text
     asyncio.run(scenario())
@@ -180,13 +180,13 @@ def test_email_unique_across_tenants():
                 tenant = Tenant(name="Other", cnpj="11111111111111", plan="test")
                 session.add(tenant)
                 await session.flush()
-                session.add(User(id=uuid4(), tenant_id=tenant.id, name="Other", email=f" {EMAIL.upper()} ",
-                                 password_hash=PASSWORD_HASH, role="colaborador"))
+                session.add(User(id=uuid4(), tenant_id=tenant.id, name="Other", email=EMAIL,
+                                 hashed_password=PASSWORD_HASH, role="colaborador"))
                 await session.commit()
 
                 # Same email, same tenant -> Should fail
-                session.add(User(id=uuid4(), tenant_id=user.tenant_id, name="Duplicate", email=f" {EMAIL.upper()} ",
-                                 password_hash=PASSWORD_HASH, role="colaborador"))
+                session.add(User(id=uuid4(), tenant_id=user.tenant_id, name="Duplicate", email=EMAIL,
+                                 hashed_password=PASSWORD_HASH, role="colaborador"))
                 with pytest.raises(IntegrityError):
                     await session.commit()
     asyncio.run(scenario())

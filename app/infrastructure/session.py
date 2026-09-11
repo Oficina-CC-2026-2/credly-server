@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.application.auth import AuthUnavailable
 from app.domain.auth import AuthUser
-from app.infrastructure.models import Tenant, User
+from app.db.postgres.models import Tenant, User
 
 
 class UserNotFound(Exception):
@@ -78,7 +78,7 @@ class SqlAlchemyUserByIdRepository:
                     tenant_id=user.tenant_id,
                     role=role_val,
                     is_active=user.is_active,
-                    password_hash=user.password_hash,
+                    password_hash=user.hashed_password,
                     name=user.name,
                     email=user.email,
                     tenant_name=tenant_name,

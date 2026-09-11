@@ -22,6 +22,25 @@ class Settings(BaseSettings):
             raise ValueError("JWT secret must contain at least 32 bytes")
         return value
 
+    # PostgreSQL (Banco de Dados para o Multi-tenant)
+    postgres_user: str = "credly"
+    postgres_password: str = "credly"
+    postgres_host: str = "db"
+    postgres_port: str = "5432"
+    postgres_db: str = "credly"
+
+    @property
+    def async_database_url(self) -> str:
+        if self.database_url is not None:
+            return self.database_url.get_secret_value()
+        return f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+
+    @property
+    def sync_database_url(self) -> str:
+        if self.database_url is not None:
+            return self.database_url.get_secret_value().replace("postgresql+asyncpg://", "postgresql://", 1)
+        return f"postgresql://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+
     model_config = SettingsConfigDict(
         env_file=".env", env_prefix="CREDLY_", extra="ignore", hide_input_in_errors=True, populate_by_name=True,
     )

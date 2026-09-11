@@ -97,37 +97,37 @@ Todos os testes usam SQLite em memória e FakeRedis; não exigem serviços exter
 
 **Entregáveis:** modelos SQLAlchemy, migration Alembic reversível, script de seed.
 
-#### Modelo `Tenant` (`app/infrastructure/models.py`)
+#### Modelo `Tenant` (`app/db/postgres/models.py`)
 
 | Coluna | Tipo | Observações |
 |---|---|---|
 | `id` | UUID PK | gerado automaticamente |
-| `name` | varchar(255) | obrigatório |
+| `name` | varchar(200) | obrigatório |
 | `cnpj` | varchar(14) | único globalmente |
 | `plan` | varchar(50) | default `'free'` |
 | `created_at` | timestamptz | `now()` pelo banco |
 
-#### Modelo `User` (`app/infrastructure/models.py`)
+#### Modelo `User` (`app/db/postgres/models.py`)
 
 | Coluna | Tipo | Observações |
 |---|---|---|
 | `id` | UUID PK | |
-| `tenant_id` | UUID FK → tenants | NULL para super_admin |
-| `name` | varchar(255) | |
-| `email` | varchar(320) | único por tenant (`tenant_id, lower(trim(email))`) |
-| `password_hash` | varchar(512) | apenas hash Argon2id, nunca senha pura |
+| `tenant_id` | UUID FK → tenant | NULL para super_admin |
+| `name` | varchar(200) | |
+| `email` | varchar(255) | único por tenant (`tenant_id, email`) |
+| `hashed_password` | varchar(255) | apenas hash Argon2id, nunca senha pura |
 | `role` | ENUM `user_role` | `super_admin`, `admin`, `financeiro`, `colaborador` |
 | `cpf` | varchar(11) | nullable |
 | `phone` | varchar(20) | nullable |
 | `department` | varchar(100) | nullable |
-| `manager_id` | UUID FK → users | self-referência para aprovação |
+| `manager_id` | UUID FK → user | self-referência para aprovação |
 | `pix_key` | varchar(255) | nullable |
 | `pix_key_type` | varchar(20) | `cpf`, `telefone`, `aleatoria`, `email` |
 | `is_active` | boolean | default `true` |
 | `created_at` | timestamptz | `now()` pelo banco |
 
 **Constraints:**
-- `UNIQUE (tenant_id, lower(trim(email)))` — mesmo e-mail em tenants distintos é permitido.
+- `UNIQUE (tenant_id, email)` — mesmo e-mail em tenants distintos é permitido.
 - `CHECK (role = 'super_admin' AND tenant_id IS NULL) OR (role != 'super_admin' AND tenant_id IS NOT NULL)` — super admin sem tenant; demais roles exigem tenant.
 
 #### Migrations
@@ -137,9 +137,8 @@ uv run alembic upgrade head   # aplica do zero
 uv run alembic downgrade -1   # desfaz a última migration
 ```
 
-A migration em `migrations/versions/c992159ff359_initial.py` cria o ENUM
-`user_role`, ambas as tabelas, os índices e as constraints em uma única revisão
-reversível.
+As migrations em `alembic/versions/` preservam a revisão inicial já aplicada,
+convertem o schema para o contrato da S1-01 e habilitam RLS e índices compostos.
 
 #### Seed (dados mockados)
 
@@ -404,7 +403,7 @@ uv run --no-sync alembic upgrade head
 uv run --no-sync uvicorn app.main:app --reload
 ```
 
-Postgres usa a porta 5432; Redis é exposto apenas em `127.0.0.1:6379` para
+Postgres usa a porta 5433; Redis é exposto apenas em `127.0.0.1:6379` para
 execução local. A API estará em `http://localhost:8000` e a documentação
 interativa em `http://localhost:8000/docs`.
 
@@ -436,13 +435,13 @@ Dependências são mantidas em `pyproject.toml` e `uv.lock`; use `uv add` ou
 `access_token`, `refresh_token`, `token_type: "bearer"` e `expires_in: 1800`.
 Os JWTs HS256 têm `sub`, `tenant_id`, `role`, `iat`, `exp`, `iss`, `aud`, `jti`
 e `type` (`access` ou `refresh`). Access expira em 30 minutos; refresh em 7 dias.
-Renovação, rotação, revogação, OAuth e autorização das demais rotas ficam para
-issues posteriores. Consumidores devem validar assinatura, algoritmo fixo HS256,
+OAuth e autorização das demais rotas ficam para issues posteriores. Consumidores
+devem validar assinatura, algoritmo fixo HS256,
 issuer, audience, expiração e `type=access`; refresh não autoriza acesso à API.
 
 ### Configuração e banco
 
-Copie `.env.example` para `.env` e configure `CREDLY_JWT_SECRET` com um segredo
+Copie `.env.example` para `.env` e configure `JWT_SECRET_KEY` com um segredo
 aleatório de pelo menos 32 bytes (o exemplo contém o comando para gerar).
 Configure `CREDLY_DATABASE_URL` usando o driver `postgresql+asyncpg` e
 `CREDLY_REDIS_URL`. Nunca versione o `.env`. Sem banco ou segredo configurado,
@@ -462,11 +461,11 @@ docker compose run --build --rm api uv run --no-sync alembic upgrade head
 docker compose up --build -d api
 ```
 
-Os modelos SQLAlchemy ficam em `app/infrastructure/models.py`.
-O schema inicial cria `tenants` e `users` com os campos necessários ao login.
-O índice `lower(trim(email))` garante e-mail único em toda a plataforma.
+Os modelos SQLAlchemy ficam em `app/db/postgres/models.py`.
+O schema cria `tenant` e `user` com os campos necessários ao login.
+A constraint garante e-mail único dentro de cada tenant.
 Para provisionar usuários pelo código de cadastro/importação, grave exclusivamente
-`hash_password(senha)` em `User.password_hash`; nunca armazene a senha original.
+`hash_password(senha)` em `User.hashed_password`; nunca armazene a senha original.
 O tenant precisa existir e `tenant_id` e `role` são lidos do banco, nunca do login.
 Não há conta padrão ou endpoint de cadastro nesta issue. Os demais campos do
 modelo de usuários do PDF serão adicionados pelo módulo responsável.

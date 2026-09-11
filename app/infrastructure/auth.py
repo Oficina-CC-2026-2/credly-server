@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.application.auth import AuthUnavailable
 from app.domain.auth import AuthUser
-from app.infrastructure.models import User
+from app.db.postgres.models import User
 from app.infrastructure.security import DUMMY_PASSWORD_HASH, verify_password
 
 
@@ -21,8 +21,9 @@ class SqlAlchemyUserRepository:
                 ))
                 if user is None:
                     return None
-                return AuthUser(id=user.id, tenant_id=user.tenant_id, role=user.role,
-                                is_active=user.is_active, password_hash=user.password_hash)
+                role = user.role.value if hasattr(user.role, "value") else str(user.role)
+                return AuthUser(id=user.id, tenant_id=user.tenant_id, role=role,
+                                is_active=user.is_active, password_hash=user.hashed_password)
         except (SQLAlchemyError, OSError, TimeoutError):
             raise AuthUnavailable() from None
 

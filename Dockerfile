@@ -13,7 +13,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --locked --no-dev
 
 COPY ./app ./app
-COPY ./migrations ./migrations
+COPY ./alembic ./alembic
 COPY alembic.ini .
 
 EXPOSE 8000

@@ -90,6 +90,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for error in exc.errors()
         ]})
 
+    from app.presentation.http.test_s1_06_router import router as s1_06_router
+    from app.presentation.http.test_s1_05_router import router as s1_05_router
+    application.include_router(s1_06_router)
+    application.include_router(s1_05_router)
     application.include_router(create_system_router())
     application.include_router(auth_router)
     return application

@@ -1,0 +1,75 @@
+import asyncio
+import pytest
+from sqlalchemy import text
+from app.db.session import async_session_factory, engine as tenant_engine
+from app.core.middleware.tenant_context import tenant_context
+
+def test_s1_07_all_rls_criteria():
+    """Agrupa os testes de RLS num único loop asyncio."""
+    async def run_tests():
+        tenant_a = "bc715849-43e7-4ffd-9a02-f1d886be6567"
+        tenant_b = "74377a81-dd68-4f36-b2ef-09bbe9db260a"
+
+        # ---------------------------------------------------------
+        # CRITÉRIO 1: SELECT cru sem variável setada não devolve linhas
+        # ---------------------------------------------------------
+        tenant_context.set(None)
+        async with async_session_factory() as session:
+            result = await session.execute(text('SELECT * FROM "user"'))
+            rows = result.fetchall()
+            assert len(rows) == 0, "FALHA GRAVE: RLS não barrou uma consulta sem tenant_id setado!"
+
+        # ---------------------------------------------------------
+        # CRITÉRIO 2: SELECT com Tenant A retorna só linhas do Tenant A
+        # ---------------------------------------------------------
+        tenant_context.set(tenant_a)
+        async with async_session_factory() as session:
+            result = await session.execute(text('SELECT * FROM "user"'))
+            rows = result.fetchall()
+            assert len(rows) > 0, "O banco de testes precisa ter dados da Empresa A."
+
+            # Verificamos se todas as linhas possuem o tenant_a
+            for row in rows:
+                assert str(row.tenant_id) == tenant_a, "Vazamento! RLS retornou dados de outro tenant."
+
+        # ---------------------------------------------------------
+        # CRITÉRIO 3: EXPLAIN usa o índice composto
+        # ---------------------------------------------------------
+        tenant_context.set(tenant_a)
+        async with async_session_factory() as session:
+            # Desliga Seq Scan para forçar o planner a usar o índice num dataset minúsculo de testes
+            await session.execute(text("SET enable_seqscan = OFF;"))
+            result = await session.execute(text(
+                f"EXPLAIN SELECT * FROM \"user\" WHERE tenant_id = '{tenant_a}' AND email = 'admin@empresaa.com'"
+            ))
+            explain_output = "\\n".join(row[0] for row in result.fetchall())
+            assert "Index Scan" in explain_output or "Bitmap Index Scan" in explain_output
+            assert "ix_user_tenant" in explain_output, "Planner não usou nenhum índice composto de tenant!"
+
+        # ---------------------------------------------------------
+        # CRITÉRIO 4: Teste de Leak no Connection Pool
+        # ---------------------------------------------------------
+        tenant_context.set(tenant_a)
+        async with async_session_factory() as session_a:
+            res_a = await session_a.execute(text('SELECT * FROM "user"'))
+            rows_a = res_a.fetchall()
+            assert all(str(r.tenant_id) == tenant_a for r in rows_a)
+
+        tenant_context.set(None)
+
+        tenant_context.set(tenant_b)
+        async with async_session_factory() as session_b:
+            res_b = await session_b.execute(text('SELECT * FROM "user"'))
+            rows_b = res_b.fetchall()
+            assert all(str(r.tenant_id) == tenant_b for r in rows_b)
+
+        tenant_context.set(None)
+
+        async with async_session_factory() as session_c:
+            res_c = await session_c.execute(text('SELECT * FROM "user"'))
+            rows_c = res_c.fetchall()
+            assert len(rows_c) == 0, "POOL LEAK! A conexão foi devolvida suja ao pool."
+
+        await tenant_engine.dispose()
+
+    asyncio.run(run_tests())

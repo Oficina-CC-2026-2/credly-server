@@ -38,7 +38,7 @@ async def environment():
             tenant_id=tenant.id,
             name="Colaborador A",
             email=EMAIL,
-            password_hash=hash_password(PASSWORD),
+            hashed_password=hash_password(PASSWORD),
             role=UserRole.colaborador,
         )
         session.add(user)
