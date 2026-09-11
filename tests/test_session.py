@@ -195,3 +195,25 @@ def test_me_with_refresh_token_returns_401():
             assert resp.status_code == 401
 
     asyncio.run(scenario())
+
+
+def test_me_returns_404_when_token_user_no_longer_exists():
+    async def scenario():
+        async with environment() as (client, app, _, user):
+            tokens = await do_login(client)
+
+            class EmptyRepository:
+                async def find_by_id(self, user_id):
+                    assert user_id == user.id
+                    return None
+
+            app.state.get_me_use_case = GetMe(EmptyRepository())
+            response = await client.get(
+                "/auth/me",
+                headers={"Authorization": f"Bearer {tokens['access_token']}"},
+            )
+
+            assert response.status_code == 404
+            assert response.json() == {"detail": "Usuário não encontrado"}
+
+    asyncio.run(scenario())

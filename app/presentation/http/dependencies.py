@@ -6,7 +6,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.application.tokens import AuthenticateToken, TokenError
 from app.domain.auth import AuthenticatedUser
 
-bearer_scheme = HTTPBearer(auto_error=False)
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="BearerAuth",
+    description="Cole o access_token retornado por POST /auth/login.",
+)
 
 
 def get_current_user(

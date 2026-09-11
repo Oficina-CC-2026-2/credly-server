@@ -2,20 +2,31 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from app.application.auth import AuthUnavailable, InvalidCredentials, Login, LoginBlocked
-from app.application.session import GetMe, InvalidRefreshToken, Logout, RefreshSession
+from app.application.session import GetMe, InvalidRefreshToken, Logout, RefreshSession, UserNotFound
 from app.domain.auth import AuthenticatedUser
 from app.presentation.http.dependencies import get_current_user
 
 
 class LoginRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "email": "admin@empresaa.com", "password": "123456",
+    }]})
+
     email: str = Field(min_length=1, max_length=320)
     password: SecretStr = Field(min_length=1, max_length=1024)
 
 
 class TokenResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+        "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+        "token_type": "bearer",
+        "expires_in": 1800,
+    }]})
+
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
@@ -23,16 +34,35 @@ class TokenResponse(BaseModel):
 
 
 class RefreshRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    }]})
+
     refresh_token: str = Field(min_length=1)
 
 
 class AccessTokenResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+        "token_type": "bearer",
+        "expires_in": 1800,
+    }]})
+
     access_token: str
     token_type: str = "bearer"
     expires_in: int = 1800
 
 
 class MeResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "id": "00000000-0000-0000-0000-000000000101",
+        "name": "Admin A",
+        "email": "admin@empresaa.com",
+        "role": "admin",
+        "tenant_id": "bc715849-43e7-4ffd-9a02-f1d886be6567",
+        "tenant_name": "Empresa A",
+    }]})
+
     id: UUID
     name: str
     email: str
@@ -41,10 +71,35 @@ class MeResponse(BaseModel):
     tenant_name: str | None
 
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+class ErrorResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"detail": "Credenciais inválidas"}]})
+
+    detail: str
 
 
-@router.post("/login", response_model=TokenResponse)
+UNAUTHORIZED = {
+    "model": ErrorResponse,
+    "description": "Credenciais inválidas, token ausente, expirado, revogado ou do tipo incorreto.",
+}
+UNAVAILABLE = {
+    "model": ErrorResponse,
+    "description": "Postgres, Redis ou configuração de autenticação indisponível.",
+}
+
+
+router = APIRouter(prefix="/auth", tags=["Autenticação"])
+
+
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    summary="Entrar com e-mail e senha",
+    responses={
+        401: UNAUTHORIZED,
+        429: {"model": ErrorResponse, "description": "IP temporariamente bloqueado após tentativas falhas."},
+        503: UNAVAILABLE,
+    },
+)
 async def login(body: LoginRequest, request: Request, response: Response) -> TokenResponse:
     use_case: Login | None = request.app.state.login_use_case
     if use_case is None or request.client is None:
@@ -64,7 +119,12 @@ async def login(body: LoginRequest, request: Request, response: Response) -> Tok
                          token_type=result.token_type, expires_in=result.expires_in)
 
 
-@router.post("/refresh", response_model=AccessTokenResponse)
+@router.post(
+    "/refresh",
+    response_model=AccessTokenResponse,
+    summary="Renovar o access token",
+    responses={401: UNAUTHORIZED, 503: UNAVAILABLE},
+)
 async def refresh(body: RefreshRequest, request: Request) -> AccessTokenResponse:
     use_case: RefreshSession | None = request.app.state.refresh_use_case
     if use_case is None:
@@ -78,7 +138,12 @@ async def refresh(body: RefreshRequest, request: Request) -> AccessTokenResponse
     return AccessTokenResponse(access_token=access_token)
 
 
-@router.post("/logout", status_code=204)
+@router.post(
+    "/logout",
+    status_code=204,
+    summary="Revogar o refresh token",
+    responses={503: UNAVAILABLE},
+)
 async def logout(body: RefreshRequest, request: Request) -> None:
     use_case: Logout | None = request.app.state.logout_use_case
     if use_case is None:
@@ -90,7 +155,16 @@ async def logout(body: RefreshRequest, request: Request) -> None:
     # 204 — always, even if token was already revoked (idempotent).
 
 
-@router.get("/me", response_model=MeResponse)
+@router.get(
+    "/me",
+    response_model=MeResponse,
+    summary="Consultar o usuário autenticado",
+    responses={
+        401: UNAUTHORIZED,
+        404: {"model": ErrorResponse, "description": "Usuário do token não existe mais no banco."},
+        503: UNAVAILABLE,
+    },
+)
 async def me(
     request: Request,
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
@@ -100,6 +174,8 @@ async def me(
         raise HTTPException(503, "Autenticação indisponível")
     try:
         result = await use_case.execute(current_user.id)
+    except UserNotFound:
+        raise HTTPException(404, "Usuário não encontrado") from None
     except AuthUnavailable:
         raise HTTPException(503, "Autenticação indisponível") from None
     return MeResponse(
@@ -110,4 +186,3 @@ async def me(
         tenant_id=result.tenant_id,
         tenant_name=result.tenant_name,
     )
-
