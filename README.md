@@ -1,93 +1,164 @@
 # Credly Server
 
-API do Credly em FastAPI, executada pelo Uvicorn, gerenciada pelo uv e
-organizada pela direção das dependências da Clean Architecture.
+Backend do Credly, uma API SaaS B2B para gestão corporativa de viagens e
+despesas. O serviço usa FastAPI, PostgreSQL e Redis, com autenticação JWT,
+controle de acesso por papel e isolamento de dados por empresa.
 
-## Estrutura
+## Funcionalidades implementadas
+
+- cadastro estrutural de tenants e usuários;
+- login por e-mail e senha com Argon2id;
+- access token JWT HS256 com validade de 30 minutos;
+- refresh token com validade de 7 dias;
+- logout por denylist no Redis;
+- consulta do perfil autenticado em `GET /auth/me`;
+- bloqueio temporário por IP após tentativas consecutivas de login;
+- RBAC com os papéis `super_admin`, `admin`, `financeiro` e `colaborador`;
+- isolamento multi-tenant na aplicação e no PostgreSQL com Row Level Security;
+- migrations Alembic, seed de desenvolvimento e documentação Swagger/OpenAPI.
+
+OAuth com Microsoft e Google e os módulos funcionais de viagens, despesas,
+aprovação e reembolso ainda não fazem parte desta implementação.
+
+## Tecnologias
+
+| Componente | Uso |
+|---|---|
+| Python 3.12 | runtime |
+| FastAPI + Uvicorn | API HTTP e OpenAPI |
+| SQLAlchemy 2 assíncrono + asyncpg | persistência |
+| PostgreSQL 16 | banco relacional e RLS |
+| Redis 7 | rate limit e denylist de refresh tokens |
+| Argon2 | hash de senha |
+| PyJWT | emissão e validação HS256 |
+| Alembic | migrations |
+| uv | Python, ambiente virtual e dependências |
+| pytest, HTTPX e FakeRedis | testes |
+
+## Arquitetura
+
+O projeto segue a direção de dependências da Clean Architecture:
 
 ```text
 app/
-├── domain/            # entidades e regras de negócio sem frameworks
-├── application/       # casos de uso, contratos e seus resultados
-│   ├── auth.py        # Login
-│   ├── session.py     # RefreshSession, Logout, GetMe
-│   └── tokens.py      # contratos e exceções de token
-├── infrastructure/    # SQLAlchemy, Redis, Argon2, JWT e configuração
-│   ├── models.py      # Tenant, User (UserRole ENUM)
-│   ├── auth.py        # repositório de usuários e verificação de senha
-│   ├── session.py     # RedisTokenDenylist, SqlAlchemyUserByIdRepository
-│   ├── tokens.py      # TokenService (HS256)
-│   ├── rate_limit.py  # LoginRateLimiter (Lua atômico)
-│   └── settings.py    # Settings via pydantic-settings
-├── presentation/http/ # rotas e schemas do FastAPI
-│   ├── auth.py        # /auth/login, /auth/refresh, /auth/logout, /auth/me
-│   └── dependencies.py# get_current_user (FastAPI Depends)
+├── domain/                 # entidades e regras sem frameworks
+│   └── auth.py
+├── application/            # casos de uso, portas e erros
+│   ├── auth.py             # login
+│   ├── session.py          # refresh, logout e perfil
+│   └── tokens.py           # contrato e erros de token
+├── infrastructure/         # adaptadores externos
+│   ├── auth.py             # usuário no SQLAlchemy e Argon2
+│   ├── rate_limit.py       # contador atômico no Redis
+│   ├── session.py          # denylist e usuário por ID
+│   ├── settings.py         # configuração por ambiente
+│   └── tokens.py           # JWT HS256
+├── presentation/http/      # FastAPI, schemas e dependencies
+│   ├── auth.py
+│   ├── dependencies.py
+│   ├── routes.py
+│   ├── test_s1_05_router.py
+│   └── test_s1_06_router.py
+├── core/
+│   ├── security.py         # API pública de segurança
+│   └── middleware/         # RBAC e contexto de tenant
 ├── db/
-│   └── seed.py        # dados mockados para desenvolvimento
-└── main.py             # composition root da aplicação
+│   ├── postgres/models.py  # Tenant, User e UserRole
+│   ├── repository.py       # repositório com escopo de tenant
+│   ├── session.py          # pool e contexto RLS
+│   └── seed.py
+└── main.py                 # composition root
 ```
 
-As camadas internas não importam FastAPI, SQLAlchemy, Redis ou bibliotecas de
-criptografia. `domain/auth.py` define a entidade de autenticação;
-`application/auth.py` implementa o caso de uso de login e declara os contratos
-que seus adaptadores devem cumprir. `infrastructure` implementa esses contratos.
-`presentation/http/auth.py` traduz requisições e resultados para HTTP.
-`app/main.py` conecta as implementações concretas, gerencia os recursos e expõe
-`app`, o ponto de entrada consumido pelo Uvicorn.
+`domain` e `application` não importam FastAPI, SQLAlchemy, Redis ou
+bibliotecas criptográficas. `app/main.py` monta as implementações concretas e
+expõe `app` para o Uvicorn. Os módulos `app/core/security.py`,
+`app/infrastructure/models.py` e `app/modules/auth/` preservam imports
+públicos usados nas primeiras issues.
 
-## Pré-requisito
+A decisão de multi-tenancy está detalhada em
+[`docs/adr/001-multi-tenancy.md`](docs/adr/001-multi-tenancy.md).
 
-Instale o [uv](https://docs.astral.sh/uv/getting-started/installation/). O uv
-seleciona o Python 3.12 de `.python-version`, cria o ambiente virtual e sincroniza
-as dependências de `pyproject.toml` com as versões de `uv.lock`.
-Docker com Compose é necessário para iniciar os serviços pelo arquivo fornecido.
+## Pré-requisitos
 
-## Execução local
+Escolha uma das formas de execução:
 
-Sincronize o ambiente, incluindo as dependências de desenvolvimento:
+- Docker Engine com o plugin Docker Compose; ou
+- Python 3.12, [uv](https://docs.astral.sh/uv/) e Docker para Postgres/Redis.
+
+Confirme as ferramentas:
 
 ```bash
-uv sync --locked
+docker --version
+docker compose version
+uv --version
 ```
 
-Copie `.env.example` para `.env` e preencha `JWT_SECRET_KEY` com um segredo
-aleatório de pelo menos 32 bytes:
+Se `docker compose version` não existir, instale o plugin Compose ou substitua
+`docker compose` por `docker-compose` nos comandos deste README.
+
+## Configuração
+
+Crie o arquivo local de ambiente:
 
 ```bash
 cp .env.example .env
 python -c 'import secrets; print(secrets.token_urlsafe(48))'
-# cole o resultado em JWT_SECRET_KEY no .env
 ```
 
-Inicie Postgres e Redis, aplique a migration e popule com dados de teste:
+Cole o valor gerado em `JWT_SECRET_KEY`. O arquivo deve ficar assim:
+
+```env
+JWT_SECRET_KEY=um-segredo-aleatorio-com-pelo-menos-32-bytes
+CREDLY_DATABASE_URL=postgresql+asyncpg://credly:credly@localhost:5433/credly
+CREDLY_REDIS_URL=redis://localhost:6379/0
+CREDLY_POSTGRES_USER=credly
+CREDLY_POSTGRES_PASSWORD=credly
+CREDLY_POSTGRES_DB=credly
+CREDLY_POSTGRES_HOST=localhost
+CREDLY_POSTGRES_PORT=5433
+```
+
+Nunca versione `.env` ou uma chave JWT real.
+
+| Variável | Finalidade | Padrão |
+|---|---|---|
+| `JWT_SECRET_KEY` | assinatura dos JWTs; mínimo de 32 bytes | obrigatória para autenticação |
+| `CREDLY_DATABASE_URL` | URL assíncrona completa do PostgreSQL | montada pelas variáveis abaixo |
+| `CREDLY_REDIS_URL` | conexão Redis | `redis://localhost:6379/0` |
+| `CREDLY_POSTGRES_USER` | usuário PostgreSQL | `credly` |
+| `CREDLY_POSTGRES_PASSWORD` | senha PostgreSQL | `credly` |
+| `CREDLY_POSTGRES_DB` | nome do banco | `credly` |
+| `CREDLY_POSTGRES_HOST` | host usado pelo processo local | `db` |
+| `CREDLY_POSTGRES_PORT` | porta usada pelo processo local | `5432` |
+
+O Compose sobrescreve host e porta para os nomes internos `db:5432` e
+`redis:6379`. No computador hospedeiro, o PostgreSQL fica em `localhost:5433`
+e o Redis em `localhost:6379`.
+
+## Execução local com uv
+
+Sincronize as dependências, inicie a infraestrutura, aplique as migrations e
+execute o seed:
 
 ```bash
+uv sync --locked
 docker compose up -d db redis
-uv run alembic upgrade head
-uv run python -m app.db.seed    # cria tenants e usuários mockados
-uv run uvicorn app.main:app --reload
+uv run --no-sync alembic upgrade head
+uv run --no-sync python -m app.db.seed
+uv run --no-sync uvicorn app.main:app --reload
 ```
 
-A API estará em `http://localhost:8000` e a documentação interativa em
-`http://localhost:8000/docs`.
+A aplicação fica disponível em:
 
-### Primeiro login pelo Swagger
+- API: <http://localhost:8000>
+- health check: <http://localhost:8000/health>
+- Swagger UI: <http://localhost:8000/docs>
+- OpenAPI JSON: <http://localhost:8000/openapi.json>
 
-Depois de executar o seed acima:
+## Execução completa com Docker Compose
 
-1. Abra `http://localhost:8000/docs`.
-2. Expanda **POST /auth/login**, clique em **Try it out** e use
-   `{"email":"admin@empresaa.com","password":"123456"}`.
-3. Execute e copie apenas o valor de `access_token` da resposta 200.
-4. Clique em **Authorize**, informe o token no campo `BearerAuth` e confirme.
-5. Expanda **GET /auth/me**, clique em **Try it out** e em **Execute**.
-
-O retorno deve identificar o Admin A, sua role `admin` e o `tenant_id` da
-Empresa A. O Swagger envia o header `Authorization: Bearer <token>`
-automaticamente depois da autorização.
-
-Se preferir executar toda a aplicação em containers, aplique a migration e o
-seed dentro de containers antes de iniciar a API:
+Com o `.env` configurado:
 
 ```bash
 docker compose up -d db redis
@@ -96,86 +167,54 @@ docker compose run --build --rm api uv run --no-sync python -m app.db.seed
 docker compose up --build -d api
 ```
 
-## Docker Compose
+Acompanhe a inicialização:
 
 ```bash
-docker compose up --build
+docker compose ps
+docker compose logs -f api
 ```
 
-O Postgres usa `credly` como usuário, senha e nome do banco por padrão. Esses
-valores podem ser sobrescritos por `POSTGRES_USER`, `POSTGRES_PASSWORD` e
-`POSTGRES_DB`. O segredo JWT deve ser definido explicitamente.
-
-## Testes
+Pare os containers sem apagar os dados:
 
 ```bash
-uv run pytest
+docker compose down
 ```
 
-Todos os testes usam SQLite em memória e FakeRedis; não exigem serviços externos.
-
----
-
-## Issues Implementadas — Sprint 1
-
-### S1-01 · Tabelas de Banco: Tenant e User
-
-**Entregáveis:** modelos SQLAlchemy, migration Alembic reversível, script de seed.
-
-#### Modelo `Tenant` (`app/db/postgres/models.py`)
-
-| Coluna | Tipo | Observações |
-|---|---|---|
-| `id` | UUID PK | gerado automaticamente |
-| `name` | varchar(200) | obrigatório |
-| `cnpj` | varchar(14) | único globalmente |
-| `plan` | varchar(50) | default `'free'` |
-| `created_at` | timestamptz | `now()` pelo banco |
-
-#### Modelo `User` (`app/db/postgres/models.py`)
-
-| Coluna | Tipo | Observações |
-|---|---|---|
-| `id` | UUID PK | |
-| `tenant_id` | UUID FK → tenant | NULL para super_admin |
-| `name` | varchar(200) | |
-| `email` | varchar(255) | único por tenant (`tenant_id, email`) |
-| `hashed_password` | varchar(255) | apenas hash Argon2id, nunca senha pura |
-| `role` | ENUM `user_role` | `super_admin`, `admin`, `financeiro`, `colaborador` |
-| `cpf` | varchar(11) | nullable |
-| `phone` | varchar(20) | nullable |
-| `department` | varchar(100) | nullable |
-| `manager_id` | UUID FK → user | self-referência para aprovação |
-| `pix_key` | varchar(255) | nullable |
-| `pix_key_type` | varchar(20) | `cpf`, `telefone`, `aleatoria`, `email` |
-| `is_active` | boolean | default `true` |
-| `created_at` | timestamptz | `now()` pelo banco |
-
-**Constraints:**
-- `UNIQUE (tenant_id, email)` — mesmo e-mail em tenants distintos é permitido.
-- `CHECK (role = 'super_admin' AND tenant_id IS NULL) OR (role != 'super_admin' AND tenant_id IS NOT NULL)` — super admin sem tenant; demais roles exigem tenant.
-
-#### Migrations
+Para apagar também os volumes persistentes e recriar banco e Redis do zero:
 
 ```bash
-uv run alembic upgrade head   # aplica do zero
-uv run alembic downgrade -1   # desfaz a última migration
+docker compose down -v
 ```
 
-As migrations em `alembic/versions/` preservam a revisão inicial já aplicada,
-convertem o schema para o contrato da S1-01 e habilitam RLS e índices compostos.
+Esse último comando remove os dados locais.
 
-#### Seed (dados mockados)
+## Primeiro login pelo Swagger
 
-```bash
-uv run python -m app.db.seed
-```
+Depois de aplicar as migrations e executar o seed:
 
-Cria os seguintes usuários (senha padrão: `123456`):
+1. Abra <http://localhost:8000/docs>.
+2. Expanda **POST /auth/login** e clique em **Try it out**.
+3. Envie:
+   ```json
+   {
+     "email": "admin@empresaa.com",
+     "password": "123456"
+   }
+   ```
+4. Copie apenas o valor de `access_token` da resposta.
+5. Clique em **Authorize**, cole o token no campo `BearerAuth` e confirme.
+6. Execute **GET /auth/me**.
+
+O Swagger passa a enviar `Authorization: Bearer <access_token>`. A resposta de
+`/auth/me` identifica o usuário, a role e o tenant obtidos do token validado.
+
+## Usuários do seed
+
+Todos usam a senha de desenvolvimento `123456`.
 
 | Nome | E-mail | Role | Tenant |
 |---|---|---|---|
-| Super Admin | `admin@credly.com` | `super_admin` | — |
+| Super Admin | `admin@credly.com` | `super_admin` | sem tenant |
 | Admin A | `admin@empresaa.com` | `admin` | Empresa A |
 | Financeiro A | `financeiro@empresaa.com` | `financeiro` | Empresa A |
 | Colaborador A | `colaborador@empresaa.com` | `colaborador` | Empresa A |
@@ -183,211 +222,241 @@ Cria os seguintes usuários (senha padrão: `123456`):
 | Financeiro B | `financeiro@empresab.com` | `financeiro` | Empresa B |
 | Colaborador B | `colaborador@empresab.com` | `colaborador` | Empresa B |
 
----
+O seed é destinado a um banco vazio. Para executá-lo novamente, recrie os
+volumes locais ou remova antes os registros criados por ele.
 
-### S1-03 · Serviço de Token JWT
+## API HTTP
 
-**Entregáveis:** `create_access_token`, `create_refresh_token`, `decode_token`,
-`get_current_user`, testes unitários.
+### Rotas de sistema
 
-Implementado em `app/infrastructure/tokens.py` (adaptador HS256) e exposto
-publicamente por `app/core/security.py`.
+| Método | Rota | Autenticação | Resultado |
+|---|---|---|---|
+| GET | `/` | não | status da API |
+| GET | `/health` | não | disponibilidade do processo |
 
-#### Payload do access token
+### Rotas de autenticação
 
-```json
-{
-  "sub":       "uuid-do-usuario",
-  "tenant_id": "uuid-do-tenant",
-  "role":      "colaborador",
-  "type":      "access",
-  "iat":       1757280000,
-  "exp":       1757281800,
-  "iss":       "costly",
-  "aud":       "costly-api",
-  "jti":       "uuid-único-por-token"
-}
-```
+| Método | Rota | Autenticação | Resultado |
+|---|---|---|---|
+| POST | `/auth/login` | e-mail e senha | access e refresh tokens |
+| POST | `/auth/refresh` | refresh no body | novo access token |
+| POST | `/auth/logout` | refresh no body | 204 e revogação do refresh |
+| GET | `/auth/me` | Bearer access token | perfil do usuário atual |
 
-| Regra | Detalhe |
-|---|---|
-| Algoritmo | HS256 — chave vem de `JWT_SECRET_KEY` (mínimo 32 bytes) |
-| Access token | expira em **30 minutos** |
-| Refresh token | expira em **7 dias** |
-| `type` | distingue access de refresh — refresh não é aceito como access |
-| `tenant_id` | `null` quando `role == "super_admin"` |
-| Regra de ouro | `tenant_id` vem **sempre** do token validado pelo backend — nunca do body, query string ou header customizado |
+Os schemas, exemplos e respostas de erro estão publicados no Swagger.
 
-#### Exceções de `decode_token`
-
-| Exceção | Quando |
-|---|---|
-| `TokenExpiredError` | token vencido |
-| `TokenSignatureError` | assinatura inválida ou adulterada |
-| `TokenMissingClaimError` | claim obrigatório ausente |
-| `TokenTypeError` | `type` inesperado (ex.: refresh usado como access) |
-| `TokenClaimsError` | role inválida, UUID malformado, etc. |
-| `TokenMalformedError` | token não é um JWT válido |
-
-#### Dependency FastAPI
-
-```python
-from app.presentation.http.dependencies import get_current_user
-from app.domain.auth import AuthenticatedUser
-
-@router.get("/rota-protegida")
-async def rota(user: Annotated[AuthenticatedUser, Depends(get_current_user)]):
-    # user.id, user.tenant_id, user.role disponíveis aqui
-    ...
-```
-
-Sem token ou token inválido → **401**. Token válido mas role insuficiente → **403**
-(tratado pelo RBAC da S1-05).
-
----
-
-### S1-04 · Refresh, Logout e Perfil (`/auth/me`)
-
-**Entregáveis:** 3 endpoints, denylist Redis, testes de integração.
-
-#### Endpoints
-
-##### `POST /auth/refresh`
-
-Troca um refresh token válido e não-revogado por um novo access token.
+#### Login
 
 ```bash
-curl -X POST http://localhost:8000/auth/refresh \
-  -H "Content-Type: application/json" \
-  -d '{"refresh_token": "eyJ..."}'
+curl -X POST http://localhost:8000/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"admin@empresaa.com","password":"123456"}'
 ```
 
-Resposta `200 OK`:
+Resposta 200:
+
 ```json
 {
   "access_token": "eyJ...",
+  "refresh_token": "eyJ...",
   "token_type": "bearer",
   "expires_in": 1800
 }
 ```
 
-| Caso | HTTP |
-|---|---|
-| Refresh válido | 200 + novo access token |
-| Refresh expirado | 401 |
-| Refresh revogado (pós-logout) | 401 |
-
-##### `POST /auth/logout`
-
-Revoga o refresh token na denylist do Redis. O TTL da chave é igual ao tempo
-restante do token — sem limpeza manual. Sempre retorna 204, mesmo se o token
-já estava revogado (idempotente).
+#### Refresh, perfil e logout
 
 ```bash
-curl -X POST http://localhost:8000/auth/logout \
-  -H "Content-Type: application/json" \
-  -d '{"refresh_token": "eyJ..."}'
-```
+curl -X POST http://localhost:8000/auth/refresh \
+  -H 'Content-Type: application/json' \
+  -d '{"refresh_token":"eyJ..."}'
 
-Resposta: `204 No Content`
-
-##### `GET /auth/me`
-
-Retorna os dados do usuário autenticado. O `tenant_id` é extraído do token — nunca
-do request. Inclui o nome do tenant para que o frontend monte o menu.
-
-```bash
 curl http://localhost:8000/auth/me \
-  -H "Authorization: Bearer eyJ..."
+  -H 'Authorization: Bearer eyJ...'
+
+curl -X POST http://localhost:8000/auth/logout \
+  -H 'Content-Type: application/json' \
+  -d '{"refresh_token":"eyJ..."}'
 ```
 
-Resposta `200 OK`:
+O logout é idempotente e retorna 204. Um refresh revogado passa a retornar 401.
+
+### Rotas de demonstração de segurança
+
+As rotas `/test-s1-05/*` e `/test-s1-06/*` existem para demonstrar os
+critérios das issues de RBAC e multi-tenancy. Elas não representam endpoints de
+produto e devem ser removidas ou desabilitadas antes de uma publicação de
+produção.
+
+## JWT e segurança
+
+Payload de um access token:
+
 ```json
 {
-  "id":          "uuid-do-usuario",
-  "name":        "Colaborador A",
-  "email":       "colaborador@empresaa.com",
-  "role":        "colaborador",
-  "tenant_id":   "uuid-do-tenant",
-  "tenant_name": "Empresa A"
+  "sub": "00000000-0000-0000-0000-000000000101",
+  "tenant_id": "bc715849-43e7-4ffd-9a02-f1d886be6567",
+  "role": "admin",
+  "type": "access",
+  "iat": 1757280000,
+  "exp": 1757281800,
+  "iss": "costly",
+  "aud": "costly-api",
+  "jti": "uuid-unico-do-token"
 }
 ```
 
-| Caso | HTTP |
-|---|---|
-| Sem header `Authorization` | 401 |
-| Token inválido ou expirado | 401 |
-| Refresh token enviado no lugar do access | 401 |
-| Usuário do token removido do banco | 404 |
-| Token válido | 200 + dados do usuário |
+Regras aplicadas:
 
-#### Erros de autenticação e autorização
+- algoritmo fixo HS256;
+- assinatura, issuer, audience, expiração e claims obrigatórios são validados;
+- refresh token não é aceito como access token;
+- `tenant_id` é nulo somente para `super_admin`;
+- `tenant_id` e `role` vêm sempre do token validado no backend;
+- senhas são armazenadas com Argon2id;
+- e-mail inexistente, senha errada e usuário inativo retornam a mesma mensagem;
+- quando o e-mail não existe, uma comparação contra hash dummy reduz diferenças
+  de tempo;
+- tokens e senhas não são incluídos em representações de domínio nem em
+  parâmetros SQL registrados.
+
+O login permite cinco falhas consecutivas por IP em uma janela de 15 minutos.
+Após o limite, o Redis mantém o bloqueio temporário e a API responde 429 com
+`Retry-After`. Um login válido antes do bloqueio limpa o contador.
 
 | Código | Quando acontece |
 |---|---|
-| 401 Unauthorized | Credenciais inválidas; token ausente, expirado, adulterado, revogado ou do tipo incorreto. |
-| 403 Forbidden | O access token é válido, mas a `role` não permite executar uma rota protegida pelo RBAC. |
-| 404 Not Found | O token é válido, mas o usuário associado não existe mais no banco, como em `GET /auth/me`. |
+| 401 | credenciais inválidas; token ausente, inválido, expirado, revogado ou de tipo incorreto |
+| 403 | token válido, mas a role não pertence à lista exata permitida pela rota |
+| 404 | recurso fora do tenant ou usuário do token removido; evita revelar sua existência |
+| 429 | IP temporariamente bloqueado por falhas de login |
+| 422 | corpo ou parâmetro inválido |
+| 503 | banco, Redis ou configuração de autenticação indisponível |
 
-Os endpoints também documentam no Swagger os erros operacionais aplicáveis,
-como 429 por bloqueio de IP e 503 por indisponibilidade da autenticação.
+## RBAC e isolamento multi-tenant
 
-#### Testando pelo Swagger (`http://localhost:8000/docs`)
+`require_role()` usa negação por padrão e comparação exata de papéis. Não há
+herança implícita: uma rota que aceita somente `admin` também nega
+`super_admin`, a menos que ambos sejam declarados.
 
-1. **Login:** `POST /auth/login` → copie o `access_token` e o `refresh_token`
-2. **Authorize:** clique no botão 🔒 **Authorize** (canto superior direito) → cole o `access_token` → **Authorize**
-3. **Perfil:** `GET /auth/me` → Execute → veja seus dados
-4. **Refresh:** `POST /auth/refresh` → body com o `refresh_token` → novo access token
-5. **Logout:** `POST /auth/logout` → body com o `refresh_token` → 204
-6. **Verificar revogação:** tente o mesmo `refresh_token` em `POST /auth/refresh` → deve retornar 401
+O isolamento usa duas camadas:
 
-#### JWT decodificado (exemplo)
+1. `set_tenant_context` extrai o `tenant_id` da identidade autenticada e o
+   guarda em uma `ContextVar` durante a requisição.
+2. `BaseRepository` adiciona escopo de tenant, substitui `tenant_id` recebido
+   pelo cliente e retorna 404 para IDs fora do escopo.
+3. O pool SQLAlchemy configura `app.current_tenant` no PostgreSQL.
+4. A policy RLS da tabela `user` aplica o mesmo limite no banco e o check-in
+   limpa contexto e role antes de devolver a conexão ao pool.
 
-Cole qualquer token em [jwt.io](https://jwt.io) para inspecionar o payload:
+Consultas globais devem usar um caminho explícito de super admin e registrar o
+motivo em auditoria. Tabelas multi-tenant devem possuir índices compostos
+iniciados por `tenant_id`.
 
-```json
-{
-  "sub":       "738c0bc8-51f7-4df0-adf2-30ca5f49ff66",
-  "tenant_id": "bc715849-43e7-4ffd-9a02-f1d886be6567",
-  "role":      "admin",
-  "type":      "access",
-  "iat":       1757280000,
-  "exp":       1757281800,
-  "iss":       "costly",
-  "aud":       "costly-api",
-  "jti":       "uuid-único"
-}
+## Banco de dados e migrations
+
+Modelos atuais:
+
+- `Tenant`: UUID, nome, CNPJ único, plano e data de criação;
+- `User`: UUID, tenant, nome, e-mail, hash de senha, role, CPF, telefone,
+  departamento, gestor, chave Pix, estado ativo e data de criação.
+
+Restrições relevantes:
+
+- e-mail único por `(tenant_id, email)`;
+- `super_admin` exige `tenant_id = NULL`;
+- demais papéis exigem `tenant_id`;
+- exclusão de tenant remove seus usuários;
+- exclusão de gestor preserva subordinados com `manager_id = NULL`.
+
+Comandos Alembic:
+
+```bash
+uv run --no-sync alembic current
+uv run --no-sync alembic upgrade head
+uv run --no-sync alembic downgrade -1
+uv run --no-sync alembic history
 ```
 
----
+A cadeia canônica fica em `alembic/versions/`. O diretório legado
+`migrations/` permanece no repositório, mas `alembic.ini` aponta para
+`alembic`.
 
-## Configuração e banco
+## Testes
 
-Copie `.env.example` para `.env` e configure:
+A suíte rápida, sem depender de serviços externos, cobre arquitetura, sistema,
+auth, OpenAPI, sessão, JWT e RBAC:
 
-```env
-CREDLY_DATABASE_URL=postgresql+asyncpg://credly:credly@localhost:5433/credly
-CREDLY_REDIS_URL=redis://localhost:6379/0
-JWT_SECRET_KEY=<gere com: python -c 'import secrets; print(secrets.token_urlsafe(48))'>
+```bash
+uv run --no-sync pytest -q \
+  tests/test_architecture.py \
+  tests/test_system_routes.py \
+  tests/test_auth.py \
+  tests/test_auth_openapi.py \
+  tests/test_session.py \
+  tests/test_tokens.py \
+  tests/test_s1_05_rbac.py
 ```
 
-Nunca versione o `.env`.
+Os testes S1-06, S1-07 e S1-08 usam PostgreSQL real, migrations, RLS e o seed.
+Prepare o banco e execute cada grupo em um processo separado:
 
-## Falhas e bloqueio de login
+```bash
+docker compose up -d db redis
+uv run --no-sync alembic upgrade head
+uv run --no-sync python -m app.db.seed
 
-Senha incorreta, e-mail inexistente e usuário inativo retornam o mesmo 401:
-`{"detail": "Credenciais inválidas"}`. Um hash dummy de Argon2id é verificado
-quando o usuário não existe para equalizar o tempo de resposta.
+uv run --no-sync pytest -q tests/test_s1_06.py
+uv run --no-sync pytest -q tests/test_s1_07_rls.py
+uv run --no-sync pytest -q tests/security/test_tenant_isolation.py
+```
 
-Cada IP pode acumular 5 falhas consecutivas numa janela de 15 minutos. Na quinta
-falha o IP é bloqueado por 15 minutos e requisições retornam 429 com `Retry-After`.
-Login válido antes do bloqueio zera o contador. Scripts Lua tornam as transições
-atômicas entre réplicas.
+O workflow `.github/workflows/security_tests.yml` executa o cenário de
+isolamento em pull requests para `main` e `develop`.
+
+## Solução de problemas
+
+### `uv: comando não encontrado`
+
+Instale o uv conforme a documentação oficial e abra um novo terminal. Como
+alternativa, execute os comandos da aplicação pelo Docker Compose.
+
+### `unknown shorthand flag: 'd' in -d`
+
+O Docker instalado não reconheceu o subcomando Compose. Verifique
+`docker compose version`; instale o plugin ou use `docker-compose up -d`.
+
+### Porta 8000 em uso
+
+Descubra o processo ou container existente:
+
+```bash
+sudo ss -ltnp 'sport = :8000'
+docker ps --filter publish=8000
+```
+
+Pare a instância anterior ou publique a API em outra porta, por exemplo alterando
+o Compose para `8001:8000`.
+
+### `service "api" is not running`
+
+Confira `docker compose ps -a` e `docker compose logs api`. Para migrations e
+seed, `docker compose run --rm api ...` funciona mesmo antes de o serviço
+`api` permanecer em execução.
+
+### Visualizar o PostgreSQL no VS Code
+
+Use uma extensão como **Database Client JDBC** ou **SQLTools** com driver
+PostgreSQL. Conecte em `localhost:5433`, banco `credly`, usuário `credly` e
+a senha definida no Compose.
 
 ## Referências
 
+- [FastAPI](https://fastapi.tiangolo.com/)
 - [uv](https://docs.astral.sh/uv/)
-- [Argon2-cffi](https://argon2-cffi.readthedocs.io/en/stable/api.html)
-- [PyJWT](https://pyjwt.readthedocs.io/en/stable/api.html)
-- [Redis INCR atômico](https://redis.io/docs/latest/commands/incr/)
-- [FastAPI Security](https://fastapi.tiangolo.com/tutorial/security/)
+- [SQLAlchemy](https://docs.sqlalchemy.org/)
+- [Alembic](https://alembic.sqlalchemy.org/)
+- [PostgreSQL Row Security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
+- [Redis](https://redis.io/docs/latest/)
+- [Argon2-cffi](https://argon2-cffi.readthedocs.io/)
+- [PyJWT](https://pyjwt.readthedocs.io/)
