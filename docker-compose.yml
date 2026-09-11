@@ -6,6 +6,8 @@ services:
       - "8000:8000"
     volumes:
       - ./app:/code/app
+      - ./tests:/code/tests
+      - ./pytest.ini:/code/pytest.ini
     command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     environment:
       CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
