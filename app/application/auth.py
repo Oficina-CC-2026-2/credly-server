@@ -28,7 +28,9 @@ class Tokens:
 
 
 class UserRepository(Protocol):
-    async def find_by_email(self, email: str) -> AuthUser | None: ...
+    async def find_by_email(
+        self, email: str, tenant_cnpj: str | None = None,
+    ) -> AuthUser | None: ...
 
 
 class PasswordVerifier(Protocol):
@@ -56,9 +58,13 @@ class Login:
         if retry_after:
             raise LoginBlocked(retry_after)
 
-    async def execute(self, email: str, password: str, ip: str) -> Tokens:
+    async def execute(
+        self, email: str, password: str, ip: str, tenant_cnpj: str | None = None,
+    ) -> Tokens:
         await self._limit(ip)
-        user = await self.users.find_by_email(email.strip().lower())
+        user = await self.users.find_by_email(
+            email.strip().lower(), tenant_cnpj.strip() if tenant_cnpj else None,
+        )
         valid = await self.passwords.verify(password, user.password_hash if user else None)
         if not valid or user is None or not user.is_active:
             await self._limit(ip, "failure")

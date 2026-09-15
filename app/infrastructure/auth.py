@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.application.auth import AuthUnavailable
 from app.domain.auth import AuthUser
-from app.db.postgres.models import User
+from app.db.postgres.models import Tenant, User
 from app.infrastructure.security import DUMMY_PASSWORD_HASH, verify_password
 
 
@@ -13,14 +13,19 @@ class SqlAlchemyUserRepository:
     def __init__(self, sessions: async_sessionmaker):
         self.sessions = sessions
 
-    async def find_by_email(self, email: str) -> AuthUser | None:
+    async def find_by_email(
+        self, email: str, tenant_cnpj: str | None = None,
+    ) -> AuthUser | None:
         try:
             async with self.sessions() as session:
-                user = await session.scalar(select(User).where(
-                    func.lower(func.trim(User.email)) == email
-                ))
-                if user is None:
+                query = select(User).where(func.lower(func.trim(User.email)) == email)
+                if tenant_cnpj is not None:
+                    query = query.join(Tenant).where(Tenant.cnpj == tenant_cnpj)
+
+                users = (await session.scalars(query.limit(2))).all()
+                if len(users) != 1:
                     return None
+                user = users[0]
                 role = user.role.value if hasattr(user.role, "value") else str(user.role)
                 return AuthUser(id=user.id, tenant_id=user.tenant_id, role=role,
                                 is_active=user.is_active, password_hash=user.hashed_password)

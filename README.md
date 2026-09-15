@@ -253,6 +253,16 @@ curl -X POST http://localhost:8000/auth/login \
   -d '{"email":"admin@empresaa.com","password":"123456"}'
 ```
 
+Quando o mesmo e-mail pertencer a mais de uma empresa, informe o CNPJ para
+selecionar a conta. O JWT continua recebendo o `tenant_id` do usuário salvo no
+banco, nunca do corpo da requisição:
+
+```bash
+curl -X POST http://localhost:8000/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"pessoa@exemplo.com","password":"...","tenant_cnpj":"11111111111111"}'
+```
+
 Resposta 200:
 
 ```json

@@ -17,6 +17,7 @@ class LoginRequest(BaseModel):
 
     email: str = Field(min_length=1, max_length=320)
     password: SecretStr = Field(min_length=1, max_length=1024)
+    tenant_cnpj: str | None = Field(default=None, pattern=r"^\d{14}$")
 
 
 class TokenResponse(BaseModel):
@@ -105,7 +106,12 @@ async def login(body: LoginRequest, request: Request, response: Response) -> Tok
     if use_case is None or request.client is None:
         raise HTTPException(503, "Autenticação indisponível")
     try:
-        result = await use_case.execute(body.email, body.password.get_secret_value(), request.client.host)
+        result = await use_case.execute(
+            body.email,
+            body.password.get_secret_value(),
+            request.client.host,
+            body.tenant_cnpj,
+        )
     except InvalidCredentials:
         raise HTTPException(401, "Credenciais inválidas", headers={"WWW-Authenticate": "Bearer"}) from None
     except LoginBlocked as exc:

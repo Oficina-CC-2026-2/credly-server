@@ -51,8 +51,11 @@ async def environment(active=True):
             await engine.dispose()
 
 
-async def login(client, password=PASSWORD, email=EMAIL, **kwargs):
-    return await client.post("/auth/login", json={"email": email, "password": password}, **kwargs)
+async def login(client, password=PASSWORD, email=EMAIL, tenant_cnpj=None, **kwargs):
+    payload = {"email": email, "password": password}
+    if tenant_cnpj is not None:
+        payload["tenant_cnpj"] = tenant_cnpj
+    return await client.post("/auth/login", json=payload, **kwargs)
 
 
 def test_password_hashing():
@@ -189,6 +192,48 @@ def test_email_unique_across_tenants():
                                  hashed_password=PASSWORD_HASH, role="colaborador"))
                 with pytest.raises(IntegrityError):
                     await session.commit()
+    asyncio.run(scenario())
+
+
+def test_duplicate_email_requires_tenant_and_logs_into_selected_tenant():
+    async def scenario():
+        async with environment() as (client, app, _, first_user):
+            async with app.state.sessions() as session:
+                second_tenant = Tenant(name="Other", cnpj="11111111111111", plan="test")
+                session.add(second_tenant)
+                await session.flush()
+                session.add(User(
+                    tenant_id=second_tenant.id,
+                    name="Other",
+                    email=EMAIL,
+                    hashed_password=PASSWORD_HASH,
+                    role="colaborador",
+                ))
+                await session.commit()
+
+            ambiguous = await login(client)
+            assert ambiguous.status_code == 401
+            assert ambiguous.json() == {"detail": "Credenciais inválidas"}
+
+            first = await login(client, tenant_cnpj="00000000000000")
+            second = await login(client, tenant_cnpj="11111111111111")
+            unknown = await login(client, tenant_cnpj="99999999999999")
+
+            assert first.status_code == 200
+            assert second.status_code == 200
+            assert unknown.status_code == 401
+
+            first_claims = jwt.decode(
+                first.json()["access_token"], SECRET, algorithms=["HS256"],
+                audience="costly-api", issuer="costly",
+            )
+            second_claims = jwt.decode(
+                second.json()["access_token"], SECRET, algorithms=["HS256"],
+                audience="costly-api", issuer="costly",
+            )
+            assert first_claims["tenant_id"] == str(first_user.tenant_id)
+            assert second_claims["tenant_id"] == str(second_tenant.id)
+
     asyncio.run(scenario())
 
 
