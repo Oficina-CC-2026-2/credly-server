@@ -391,10 +391,10 @@ auth, OpenAPI, sessão, JWT e RBAC:
 uv run --no-sync pytest -q \
   tests/test_architecture.py \
   tests/test_system_routes.py \
-  tests/test_auth.py \
+  tests/test_s1_02_login.py \
   tests/test_auth_openapi.py \
-  tests/test_session.py \
-  tests/test_tokens.py \
+  tests/test_s1_03_tokens.py \
+  tests/test_s1_04_refresh.py \
   tests/test_s1_05_rbac.py
 ```
 
@@ -406,7 +406,7 @@ docker compose up -d db redis
 uv run --no-sync alembic upgrade head
 uv run --no-sync python -m app.db.seed
 
-uv run --no-sync pytest -q tests/test_s1_06.py
+uv run --no-sync pytest -q tests/test_s1_06_tenant_isolation.py
 uv run --no-sync pytest -q tests/test_s1_07_rls.py
 uv run --no-sync pytest -q tests/security/test_tenant_isolation.py
 ```
