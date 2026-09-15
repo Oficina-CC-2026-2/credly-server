@@ -57,7 +57,7 @@ jobs:
           CREDLY_POSTGRES_DB: credly
         run: uv run --no-sync python -m app.db.seed
 
-      - name: Run Security Test Suite
+      - name: Run Test Suite
         env:
           CREDLY_POSTGRES_HOST: localhost
           CREDLY_POSTGRES_PORT: 5433
@@ -65,4 +65,4 @@ jobs:
           CREDLY_POSTGRES_PASSWORD: password
           CREDLY_POSTGRES_DB: credly
         run: |
-          uv run --no-sync pytest tests/security/test_tenant_isolation.py -v
+          uv run --no-sync pytest -q
