@@ -1,8 +1,10 @@
 import asyncio
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 from app.db.session import async_session_factory, engine as tenant_engine
-from app.core.middleware.tenant_context import tenant_context
+from app.core.middleware.tenant_context import super_admin_context, tenant_context
+from app.db.postgres.models import User
 
 def test_s1_07_all_rls_criteria():
     """Agrupa os testes de RLS num único loop asyncio."""
@@ -69,6 +71,33 @@ def test_s1_07_all_rls_criteria():
             res_c = await session_c.execute(text('SELECT * FROM "user"'))
             rows_c = res_c.fetchall()
             assert len(rows_c) == 0, "POOL LEAK! A conexão foi devolvida suja ao pool."
+
+        # A opção interna sozinha não libera o bypass sem contexto autenticado.
+        ordinary_token = super_admin_context.set(False)
+        try:
+            async with async_session_factory() as session_d:
+                with pytest.raises(PermissionError):
+                    await session_d.execute(
+                        select(User).execution_options(credly_rls_bypass=True)
+                    )
+        finally:
+            super_admin_context.reset(ordinary_token)
+
+        # Uma consulta liberada que falha também não deixa o bypass ativo.
+        super_token = super_admin_context.set(True)
+        try:
+            async with async_session_factory() as session_e:
+                with pytest.raises(SQLAlchemyError):
+                    await session_e.execute(
+                        text("SELECT * FROM missing_table").execution_options(
+                            credly_rls_bypass=True,
+                        )
+                    )
+                await session_e.rollback()
+                result = await session_e.execute(select(User))
+                assert result.scalars().all() == []
+        finally:
+            super_admin_context.reset(super_token)
 
         await tenant_engine.dispose()
 

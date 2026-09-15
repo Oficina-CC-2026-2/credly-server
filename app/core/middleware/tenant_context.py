@@ -9,6 +9,7 @@ from app.presentation.http.dependencies import get_current_user
 
 # ContextVar nativa do Python: segura para operações assíncronas concorrentes
 tenant_context: ContextVar[Optional[str]] = ContextVar("tenant_context", default=None)
+super_admin_context: ContextVar[bool] = ContextVar("super_admin_context", default=False)
 
 # Logger específico para auditoria de segurança (bypasses do super admin)
 audit_logger = logging.getLogger("audit.security")
@@ -28,8 +29,11 @@ async def set_tenant_context(
     Deve ser utilizado em TODAS as rotas privadas.
     """
     tenant_id = user.tenant_id if hasattr(user, "tenant_id") else user.get("tenant_id")
-    token = tenant_context.set(str(tenant_id) if tenant_id else None)
+    role = user.role if hasattr(user, "role") else user.get("role")
+    tenant_token = tenant_context.set(str(tenant_id) if tenant_id else None)
+    super_admin_token = super_admin_context.set(role == "super_admin")
     try:
         yield user
     finally:
-        tenant_context.reset(token)
+        super_admin_context.reset(super_admin_token)
+        tenant_context.reset(tenant_token)

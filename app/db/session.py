@@ -3,7 +3,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 
 from app.infrastructure.settings import get_settings
-from app.core.middleware.tenant_context import tenant_context
+from app.core.middleware.tenant_context import super_admin_context, tenant_context
 
 settings = get_settings()
 
@@ -24,6 +24,7 @@ def receive_checkout(dbapi_connection, connection_record, connection_proxy):
         # Rebaixa o privilégio para um usuário não-superadmin para que o RLS funcione.
         # (O usuário credly padrão do docker é superadmin e ignoraria o RLS).
         cursor.execute("SET ROLE api_user;")
+        cursor.execute("SET app.rls_bypass = 'off';")
 
         if tenant_id:
             # Setamos a variável para a sessão. Como é checkout do pool, ela persistirá
@@ -41,6 +42,24 @@ def receive_checkout(dbapi_connection, connection_record, connection_proxy):
         cursor.close()
 
 
+@event.listens_for(engine.sync_engine, "before_cursor_execute")
+def enable_explicit_rls_bypass(conn, cursor, statement, parameters, context, executemany):
+    if context.execution_options.get("credly_rls_bypass"):
+        if not super_admin_context.get():
+            raise PermissionError("RLS bypass requires an authenticated super admin")
+        cursor.execute("SET LOCAL app.rls_bypass = 'on';")
+
+
+@event.listens_for(engine.sync_engine, "after_cursor_execute")
+def disable_explicit_rls_bypass(conn, cursor, statement, parameters, context, executemany):
+    if context.execution_options.get("credly_rls_bypass"):
+        reset_cursor = conn.connection.cursor()
+        try:
+            reset_cursor.execute("SET LOCAL app.rls_bypass = 'off';")
+        finally:
+            reset_cursor.close()
+
+
 @event.listens_for(engine.sync_engine, "checkin")
 def receive_checkin(dbapi_connection, connection_record):
     """
@@ -53,6 +72,7 @@ def receive_checkin(dbapi_connection, connection_record):
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute("RESET app.current_tenant;")
+        cursor.execute("RESET app.rls_bypass;")
         cursor.execute("RESET ROLE;")
     except Exception as e:
         logging.error(f"Erro ao limpar RLS no checkin: {e}")

@@ -3,11 +3,15 @@ import uuid
 import pytest
 from httpx import AsyncClient, ASGITransport
 from fastapi import APIRouter, Depends, HTTPException, status, Request
+from sqlalchemy import select
 
 from app.main import app
 from app.core.middleware.tenant_context import get_current_user_mock, set_tenant_context
 from app.core.middleware.rbac import require_role
 from app.db.session import engine as tenant_engine
+from app.db.postgres.models import User
+from app.db.repository import BaseRepository
+from app.presentation.http.test_s1_06_router import get_db_session_mock
 
 # ============================================================================
 # ENDPOINTS DUMMY PARA TESTES ISOLADOS (Cenários 7 e 8)
@@ -21,9 +25,18 @@ async def get_draft_expense(id: str, user=Depends(require_role(["colaborador", "
     return {"status": "Rascunho de Viagem"}
 
 @dummy_router.get("/metrics/cross-tenant")
-async def get_metrics(user=Depends(require_role(["super_admin"]))):
-    # Cenário 8: Super Admin acessa métricas globais sem filtro de tenant
-    return {"metrics": "Dados das Empresas A e B"}
+async def get_metrics(
+    session=Depends(get_db_session_mock),
+    user=Depends(require_role(["super_admin"])),
+):
+    repo = BaseRepository(User, session)
+    result = await session.execute(repo.unscoped_query("S1-08 global metrics"))
+    tenant_ids = sorted({str(row.tenant_id) for row in result.scalars() if row.tenant_id})
+    restricted_result = await session.execute(select(User))
+    return {
+        "tenant_ids": tenant_ids,
+        "default_query_count_after_bypass": len(restricted_result.scalars().all()),
+    }
 
 app.include_router(dummy_router)
 
@@ -145,6 +158,8 @@ def test_ultimate_security_isolation_s1_08():
             # ====================================================================
             resp8 = await client.get("/test-s1-08/metrics/cross-tenant", headers={"Authorization": "Bearer SUPER"})
             assert resp8.status_code == 200, "Cenário 8 Falhou: Super Admin não conseguiu acessar rota global."
+            assert set(resp8.json()["tenant_ids"]) == {TENANT_A, TENANT_B}
+            assert resp8.json()["default_query_count_after_bypass"] == 0
 
 
             # ====================================================================

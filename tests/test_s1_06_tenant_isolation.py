@@ -1,8 +1,12 @@
 import asyncio
 import httpx
+import pytest
+from fastapi import HTTPException
 from app.core.middleware.tenant_context import get_current_user_mock
 from app.main import create_app
 from app.db.session import engine as tenant_engine
+from app.db.postgres.models import User
+from app.db.repository import BaseRepository
 
 
 async def tenant_a_user():
@@ -11,6 +15,18 @@ async def tenant_a_user():
         "tenant_id": "bc715849-43e7-4ffd-9a02-f1d886be6567",
         "role": "admin",
     }
+
+
+def test_unscoped_query_requires_reason_and_super_admin_context():
+    repo = BaseRepository(User, None)
+
+    with pytest.raises(ValueError):
+        repo.unscoped_query("")
+
+    with pytest.raises(HTTPException) as exc:
+        repo.unscoped_query("unauthorized attempt")
+
+    assert exc.value.status_code == 403
 
 def test_s1_06_all_security_criteria():
     """
