@@ -16,6 +16,7 @@ def test_openapi_documents_every_auth_endpoint_and_schema_examples():
     schema = openapi_schema()
 
     assert all(path in schema["paths"] for path in AUTH_PATHS)
+    assert not any(path.startswith("/test-") for path in schema["paths"])
     schema_names = (
         "LoginRequest",
         "TokenResponse",
@@ -26,6 +27,10 @@ def test_openapi_documents_every_auth_endpoint_and_schema_examples():
     )
     for name in schema_names:
         assert schema["components"]["schemas"][name]["examples"]
+
+    rendered = str(schema)
+    assert "admin@empresaa.com" not in rendered
+    assert "123456" not in rendered
 
 
 def test_openapi_configures_bearer_authorization_for_protected_auth_route():

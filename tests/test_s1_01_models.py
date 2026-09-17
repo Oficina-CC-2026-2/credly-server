@@ -39,6 +39,32 @@ def test_email_unique_across_tenants():
                 await session.commit()
     asyncio.run(scenario())
 
+
+def test_email_is_normalized_and_case_insensitive_within_tenant():
+    async def scenario():
+        async with db_session() as session:
+            tenant = Tenant(name="Tenant", cnpj="33333333333333")
+            session.add(tenant)
+            await session.flush()
+
+            first = User(
+                tenant_id=tenant.id, name="First", email="  Admin@Empresa.COM  ",
+                hashed_password="hash", role=UserRole.admin,
+            )
+            session.add(first)
+            await session.commit()
+            assert first.email == "admin@empresa.com"
+
+            duplicate = User(
+                tenant_id=tenant.id, name="Duplicate", email="admin@empresa.com",
+                hashed_password="hash", role=UserRole.admin,
+            )
+            session.add(duplicate)
+            with pytest.raises(IntegrityError):
+                await session.commit()
+
+    asyncio.run(scenario())
+
 def test_non_super_admin_requires_tenant_id():
     async def scenario():
         async with db_session() as session:

@@ -24,7 +24,7 @@ class Tokens:
     access_token: str = field(repr=False)
     refresh_token: str = field(repr=False)
     token_type: str = "bearer"
-    expires_in: int = 1800
+    expires_in: int = 300
 
 
 class UserRepository(Protocol):

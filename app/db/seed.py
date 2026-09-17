@@ -1,6 +1,7 @@
 import asyncio
 from uuid import UUID
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.infrastructure.models import Tenant, User, UserRole
@@ -8,97 +9,101 @@ from app.core.security import hash_password
 from app.infrastructure.settings import get_settings
 
 
+async def upsert_tenant(
+    session: AsyncSession, *, tenant_id: UUID, name: str, cnpj: str
+) -> Tenant:
+    tenant = await session.scalar(select(Tenant).where(Tenant.cnpj == cnpj))
+    if tenant is None:
+        tenant = Tenant(id=tenant_id, name=name, cnpj=cnpj)
+        session.add(tenant)
+    else:
+        tenant.name = name
+    await session.flush()
+    return tenant
+
+
+async def upsert_user(
+    session: AsyncSession,
+    *,
+    user_id: UUID,
+    tenant_id: UUID | None,
+    name: str,
+    email: str,
+    role: UserRole,
+) -> User:
+    query = select(User).where(
+        User.tenant_id.is_(None) if tenant_id is None else User.tenant_id == tenant_id,
+        func.lower(func.trim(User.email)) == email,
+    )
+    user = await session.scalar(query)
+    if user is None:
+        user = User(id=user_id, tenant_id=tenant_id, name=name, email=email)
+        session.add(user)
+    user.name = name
+    user.email = email
+    user.hashed_password = hash_password("123456")
+    user.role = role
+    user.is_active = True
+    await session.flush()
+    return user
+
+
 async def seed():
     settings = get_settings()
     engine = create_async_engine(settings.async_database_url, hide_parameters=True)
     
     async with AsyncSession(engine) as session:
-        # Create Super Admin
-        super_admin = User(
-            id=UUID("00000000-0000-0000-0000-000000000001"),
+        await upsert_user(
+            session,
+            user_id=UUID("00000000-0000-0000-0000-000000000001"),
+            tenant_id=None,
             name="Super Admin",
             email="admin@credly.com",
-            hashed_password=hash_password("123456"),
             role=UserRole.super_admin,
         )
-        session.add(super_admin)
 
-        # Create Tenant A
-        tenant_a = Tenant(
-            id=UUID("bc715849-43e7-4ffd-9a02-f1d886be6567"),
+        tenant_a = await upsert_tenant(
+            session,
+            tenant_id=UUID("bc715849-43e7-4ffd-9a02-f1d886be6567"),
             name="Empresa A",
             cnpj="11111111111111",
         )
-        session.add(tenant_a)
 
-        # Create Tenant B
-        tenant_b = Tenant(
-            id=UUID("74377a81-dd68-4f36-b2ef-09bbe9db260a"),
+        tenant_b = await upsert_tenant(
+            session,
+            tenant_id=UUID("74377a81-dd68-4f36-b2ef-09bbe9db260a"),
             name="Empresa B",
             cnpj="22222222222222",
         )
-        session.add(tenant_b)
 
-        await session.flush()
-
-        # Users for Empresa A
-        admin_a = User(
-            id=UUID("00000000-0000-0000-0000-000000000101"),
-            tenant_id=tenant_a.id,
-            name="Admin A",
-            email="admin@empresaa.com",
-            hashed_password=hash_password("123456"),
-            role=UserRole.admin,
+        users = (
+            (UUID("00000000-0000-0000-0000-000000000101"), tenant_a.id,
+             "Admin A", "admin@empresaa.com", UserRole.admin),
+            (UUID("00000000-0000-0000-0000-000000000102"), tenant_a.id,
+             "Financeiro A", "financeiro@empresaa.com", UserRole.financeiro),
+            (UUID("00000000-0000-0000-0000-000000000103"), tenant_a.id,
+             "Colaborador A", "colaborador@empresaa.com", UserRole.colaborador),
+            (UUID("00000000-0000-0000-0000-000000000201"), tenant_b.id,
+             "Admin B", "admin@empresab.com", UserRole.admin),
+            (UUID("00000000-0000-0000-0000-000000000202"), tenant_b.id,
+             "Financeiro B", "financeiro@empresab.com", UserRole.financeiro),
+            (UUID("00000000-0000-0000-0000-000000000203"), tenant_b.id,
+             "Colaborador B", "colaborador@empresab.com", UserRole.colaborador),
         )
-        fin_a = User(
-            id=UUID("00000000-0000-0000-0000-000000000102"),
-            tenant_id=tenant_a.id,
-            name="Financeiro A",
-            email="financeiro@empresaa.com",
-            hashed_password=hash_password("123456"),
-            role=UserRole.financeiro,
-        )
-        colab_a = User(
-            id=UUID("00000000-0000-0000-0000-000000000103"),
-            tenant_id=tenant_a.id,
-            name="Colaborador A",
-            email="colaborador@empresaa.com",
-            hashed_password=hash_password("123456"),
-            role=UserRole.colaborador,
-        )
-        session.add_all([admin_a, fin_a, colab_a])
-
-        # Users for Empresa B
-        admin_b = User(
-            id=UUID("00000000-0000-0000-0000-000000000201"),
-            tenant_id=tenant_b.id,
-            name="Admin B",
-            email="admin@empresab.com",
-            hashed_password=hash_password("123456"),
-            role=UserRole.admin,
-        )
-        fin_b = User(
-            id=UUID("00000000-0000-0000-0000-000000000202"),
-            tenant_id=tenant_b.id,
-            name="Financeiro B",
-            email="financeiro@empresab.com",
-            hashed_password=hash_password("123456"),
-            role=UserRole.financeiro,
-        )
-        colab_b = User(
-            id=UUID("00000000-0000-0000-0000-000000000203"),
-            tenant_id=tenant_b.id,
-            name="Colaborador B",
-            email="colaborador@empresab.com",
-            hashed_password=hash_password("123456"),
-            role=UserRole.colaborador,
-        )
-        session.add_all([admin_b, fin_b, colab_b])
+        for user_id, tenant_id, name, email, role in users:
+            await upsert_user(
+                session,
+                user_id=user_id,
+                tenant_id=tenant_id,
+                name=name,
+                email=email,
+                role=role,
+            )
 
         await session.commit()
     
     await engine.dispose()
-    print("Database seeded successfully.")
+    print("Database seeded successfully (safe to run again).")
 
 
 if __name__ == "__main__":

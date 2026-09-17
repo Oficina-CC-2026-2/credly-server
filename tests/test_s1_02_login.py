@@ -75,10 +75,10 @@ def test_valid_login_tokens_and_storage(caplog):
             assert response.status_code == 200
             body = response.json()
             assert set(body) == {"access_token", "refresh_token", "token_type", "expires_in"}
-            assert body["expires_in"] == 1800 and body["token_type"] == "bearer"
+            assert body["expires_in"] == 300 and body["token_type"] == "bearer"
             assert response.headers["cache-control"] == "no-store"
             claims = []
-            for name, seconds, kind in [("access_token", 1800, "access"), ("refresh_token", 604800, "refresh")]:
+            for name, seconds, kind in [("access_token", 300, "access"), ("refresh_token", 604800, "refresh")]:
                 token = jwt.decode(body[name], SECRET, algorithms=["HS256"], audience="costly-api", issuer="costly")
                 assert token["sub"] == str(user.id)
                 assert token["tenant_id"] == str(user.tenant_id)

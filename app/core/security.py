@@ -14,7 +14,13 @@ def _token_service() -> TokenService:
     settings = get_settings()
     if settings.jwt_secret is None:
         raise TokenConfigurationError("Configure JWT_SECRET_KEY")
-    return TokenService(settings.jwt_secret.get_secret_value(), settings.jwt_issuer, settings.jwt_audience)
+    return TokenService(
+        settings.jwt_secret.get_secret_value(),
+        settings.jwt_issuer,
+        settings.jwt_audience,
+        settings.access_token_ttl_seconds,
+        settings.refresh_token_ttl_seconds,
+    )
 
 
 def create_access_token(user: AuthUser) -> str:

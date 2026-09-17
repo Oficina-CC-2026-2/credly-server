@@ -1,6 +1,8 @@
 from typing import AsyncGenerator
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+from pydantic import BaseModel, ConfigDict
+from uuid import UUID
 
 from app.core.middleware.tenant_context import set_tenant_context, tenant_context
 from app.db.postgres.models import User, UserRole
@@ -27,7 +29,23 @@ router = APIRouter(
 class UserRepository(BaseRepository[User]):
     pass
 
-@router.get("/users")
+
+class TestUserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    tenant_id: UUID | None
+    name: str
+    email: str
+    role: UserRole
+    is_active: bool
+
+
+class TestUserListResponse(BaseModel):
+    tenant_id_injetado_via_token: str | None
+    users: list[TestUserResponse]
+
+@router.get("/users", response_model=TestUserListResponse)
 async def list_users_from_tenant(session: AsyncSession = Depends(get_db_session_mock)):
     """
     CRITÉRIO DE ACEITE: Query de entidade multi-tenant sem filtro manual já vem filtrada pelo tenant do token
@@ -39,7 +57,7 @@ async def list_users_from_tenant(session: AsyncSession = Depends(get_db_session_
     return {"tenant_id_injetado_via_token": repo._get_tenant_from_context(), "users": users}
 
 
-@router.get("/users/{user_id}")
+@router.get("/users/{user_id}", response_model=TestUserResponse)
 async def get_user_by_id(user_id: str, session: AsyncSession = Depends(get_db_session_mock)):
     """
     CRITÉRIO DE ACEITE: Buscar por ID um registro de outro tenant devolve 404 (anti IDOR)

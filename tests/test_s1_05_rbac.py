@@ -2,6 +2,9 @@ import pytest
 from httpx import AsyncClient, ASGITransport
 from app.main import app
 from app.core.middleware.tenant_context import get_current_user_mock
+from app.presentation.http.test_s1_05_router import router as rbac_test_router
+
+app.include_router(rbac_test_router)
 
 def override_user_role(role: str | None):
     """

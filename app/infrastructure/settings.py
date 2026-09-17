@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -7,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     app_name: str = "Credly Server"
     app_version: str = "0.1.0"
+    environment: Literal["development", "test", "production"] = "development"
     database_url: SecretStr | None = None
     redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
     jwt_secret: SecretStr | None = Field(
@@ -14,6 +16,8 @@ class Settings(BaseSettings):
     )
     jwt_issuer: str = "costly"
     jwt_audience: str = "costly-api"
+    access_token_ttl_seconds: int = Field(default=300, ge=60, le=1800)
+    refresh_token_ttl_seconds: int = Field(default=604800, ge=300)
 
     @field_validator("jwt_secret")
     @classmethod

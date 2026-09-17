@@ -8,10 +8,12 @@ from sqlalchemy import select
 from app.main import app
 from app.core.middleware.tenant_context import get_current_user_mock, set_tenant_context
 from app.core.middleware.rbac import require_role
-from app.db.session import engine as tenant_engine
-from app.db.postgres.models import User
+from app.db.session import async_session_factory, engine as tenant_engine
+from app.db.postgres.models import Tenant, User
 from app.db.repository import BaseRepository
 from app.presentation.http.test_s1_06_router import get_db_session_mock
+from app.presentation.http.test_s1_05_router import router as rbac_test_router
+from app.presentation.http.test_s1_06_router import router as tenant_test_router
 
 # ============================================================================
 # ENDPOINTS DUMMY PARA TESTES ISOLADOS (Cenários 7 e 8)
@@ -38,13 +40,30 @@ async def get_metrics(
         "default_query_count_after_bypass": len(restricted_result.scalars().all()),
     }
 
+app.include_router(rbac_test_router)
+app.include_router(tenant_test_router)
 app.include_router(dummy_router)
 
 # ============================================================================
 # MOCK AVANÇADO DE AUTENTICAÇÃO (Interpreta o Header Authorization)
 # ============================================================================
-TENANT_A = "bc715849-43e7-4ffd-9a02-f1d886be6567"
-TENANT_B = "74377a81-dd68-4f36-b2ef-09bbe9db260a"
+TENANT_A = ""
+TENANT_B = ""
+
+
+async def load_seed_tenant_ids() -> tuple[str, str]:
+    async with async_session_factory() as session:
+        result = await session.execute(
+            select(Tenant.id, Tenant.cnpj).where(
+                Tenant.cnpj.in_(("11111111111111", "22222222222222"))
+            )
+        )
+        tenant_ids = {cnpj: str(tenant_id) for tenant_id, cnpj in result}
+
+    assert tenant_ids.keys() >= {"11111111111111", "22222222222222"}, (
+        "Execute o seed antes dos testes de isolamento."
+    )
+    return tenant_ids["11111111111111"], tenant_ids["22222222222222"]
 
 async def smart_mock_jwt(request: Request):
     auth = request.headers.get("Authorization")
@@ -78,6 +97,9 @@ def test_ultimate_security_isolation_s1_08():
     executar em menos de 1 segundo (Alta Performance) e sem conflitos no asyncpg.
     """
     async def run_tests():
+        global TENANT_A, TENANT_B
+        TENANT_A, TENANT_B = await load_seed_tenant_ids()
+
         # Substitui a injeção global pelo nosso smart mock
         app.dependency_overrides[get_current_user_mock] = smart_mock_jwt
 

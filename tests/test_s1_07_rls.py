@@ -4,13 +4,25 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from app.db.session import async_session_factory, engine as tenant_engine
 from app.core.middleware.tenant_context import super_admin_context, tenant_context
-from app.db.postgres.models import User
+from app.db.postgres.models import Tenant, User
 
 def test_s1_07_all_rls_criteria():
     """Agrupa os testes de RLS num único loop asyncio."""
     async def run_tests():
-        tenant_a = "bc715849-43e7-4ffd-9a02-f1d886be6567"
-        tenant_b = "74377a81-dd68-4f36-b2ef-09bbe9db260a"
+        tenant_context.set(None)
+        async with async_session_factory() as session:
+            result = await session.execute(
+                select(Tenant.id, Tenant.cnpj).where(
+                    Tenant.cnpj.in_(("11111111111111", "22222222222222"))
+                )
+            )
+            tenant_ids = {cnpj: str(tenant_id) for tenant_id, cnpj in result}
+
+        assert tenant_ids.keys() >= {"11111111111111", "22222222222222"}, (
+            "Execute o seed antes dos testes de RLS."
+        )
+        tenant_a = tenant_ids["11111111111111"]
+        tenant_b = tenant_ids["22222222222222"]
 
         # ---------------------------------------------------------
         # CRITÉRIO 1: SELECT cru sem variável setada não devolve linhas
@@ -46,7 +58,13 @@ def test_s1_07_all_rls_criteria():
             ))
             explain_output = "\\n".join(row[0] for row in result.fetchall())
             assert "Index Scan" in explain_output or "Bitmap Index Scan" in explain_output
-            assert "ix_user_tenant" in explain_output, "Planner não usou nenhum índice composto de tenant!"
+            assert any(
+                index_name in explain_output
+                for index_name in (
+                    "ix_user_tenant",
+                    "uq_user_tenant_email_normalized",
+                )
+            ), "Planner não usou nenhum índice composto de tenant!"
 
         # ---------------------------------------------------------
         # CRITÉRIO 4: Teste de Leak no Connection Pool

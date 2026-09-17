@@ -24,7 +24,9 @@ def build_login(settings: Settings, sessions: async_sessionmaker | None,
         return None
     return Login(SqlAlchemyUserRepository(sessions), Argon2PasswordVerifier(),
                  TokenService(settings.jwt_secret.get_secret_value(),
-                                settings.jwt_issuer, settings.jwt_audience), limiter)
+                              settings.jwt_issuer, settings.jwt_audience,
+                              settings.access_token_ttl_seconds,
+                              settings.refresh_token_ttl_seconds), limiter)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -47,7 +49,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # S1-04: session use-cases (refresh, logout, /me)
         token_service = (
             TokenService(app_settings.jwt_secret.get_secret_value(),
-                         app_settings.jwt_issuer, app_settings.jwt_audience)
+                         app_settings.jwt_issuer, app_settings.jwt_audience,
+                         app_settings.access_token_ttl_seconds,
+                         app_settings.refresh_token_ttl_seconds)
             if app_settings.jwt_secret is not None else None
         )
         denylist = RedisTokenDenylist(redis)
@@ -68,11 +72,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if engine is not None:
                 await engine.dispose()
 
-    application = FastAPI(title=app_settings.app_name, version=app_settings.app_version,
-                          lifespan=lifespan)
+    production = app_settings.environment == "production"
+    application = FastAPI(
+        title=app_settings.app_name,
+        version=app_settings.app_version,
+        lifespan=lifespan,
+        docs_url=None if production else "/docs",
+        redoc_url=None if production else "/redoc",
+        openapi_url=None if production else "/openapi.json",
+    )
     application.state.authenticate_token = (
         AuthenticateToken(TokenService(app_settings.jwt_secret.get_secret_value(),
-                                      app_settings.jwt_issuer, app_settings.jwt_audience))
+                                      app_settings.jwt_issuer, app_settings.jwt_audience,
+                                      app_settings.access_token_ttl_seconds,
+                                      app_settings.refresh_token_ttl_seconds))
         if app_settings.jwt_secret is not None else None
     )
     application.state.settings = app_settings
@@ -90,10 +103,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for error in exc.errors()
         ]})
 
-    from app.presentation.http.test_s1_06_router import router as s1_06_router
-    from app.presentation.http.test_s1_05_router import router as s1_05_router
-    application.include_router(s1_06_router)
-    application.include_router(s1_05_router)
     application.include_router(create_system_router())
     application.include_router(auth_router)
     return application

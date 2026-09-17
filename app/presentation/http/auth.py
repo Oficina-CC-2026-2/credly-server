@@ -12,7 +12,7 @@ from app.presentation.http.dependencies import get_current_user
 
 class LoginRequest(BaseModel):
     model_config = ConfigDict(json_schema_extra={"examples": [{
-        "email": "admin@empresaa.com", "password": "123456",
+        "email": "usuario@example.test", "password": "senha-ficticia",
     }]})
 
     email: str = Field(min_length=1, max_length=320)
@@ -25,13 +25,13 @@ class TokenResponse(BaseModel):
         "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
         "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
         "token_type": "bearer",
-        "expires_in": 1800,
+        "expires_in": 300,
     }]})
 
     access_token: str
     refresh_token: str
     token_type: str = "bearer"
-    expires_in: int = 1800
+    expires_in: int = 300
 
 
 class RefreshRequest(BaseModel):
@@ -46,19 +46,19 @@ class AccessTokenResponse(BaseModel):
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
         "token_type": "bearer",
-        "expires_in": 1800,
+        "expires_in": 300,
     }]})
 
     access_token: str
     token_type: str = "bearer"
-    expires_in: int = 1800
+    expires_in: int = 300
 
 
 class MeResponse(BaseModel):
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "id": "00000000-0000-0000-0000-000000000101",
-        "name": "Admin A",
-        "email": "admin@empresaa.com",
+        "name": "Usuário Exemplo",
+        "email": "usuario@example.test",
         "role": "admin",
         "tenant_id": "bc715849-43e7-4ffd-9a02-f1d886be6567",
         "tenant_name": "Empresa A",
@@ -141,7 +141,10 @@ async def refresh(body: RefreshRequest, request: Request) -> AccessTokenResponse
         raise HTTPException(401, "Token inválido ou expirado", headers={"WWW-Authenticate": "Bearer"}) from None
     except AuthUnavailable:
         raise HTTPException(503, "Autenticação indisponível") from None
-    return AccessTokenResponse(access_token=access_token)
+    return AccessTokenResponse(
+        access_token=access_token,
+        expires_in=request.app.state.settings.access_token_ttl_seconds,
+    )
 
 
 @router.post(

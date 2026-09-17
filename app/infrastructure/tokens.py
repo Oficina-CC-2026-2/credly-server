@@ -14,19 +14,23 @@ from app.application.tokens import (
 )
 from app.domain.auth import AuthUser
 
-ACCESS_TOKEN_SECONDS = 1800
+ACCESS_TOKEN_SECONDS = 300
 REFRESH_TOKEN_SECONDS = 604800
 ROLES = frozenset({"colaborador", "gestor", "financeiro", "admin", "super_admin"})
 REQUIRED_CLAIMS = ("sub", "tenant_id", "role", "type", "iat", "exp")
 
 
 class TokenService:
-    def __init__(self, secret: str, issuer: str = "costly", audience: str = "costly-api"):
+    def __init__(self, secret: str, issuer: str = "costly", audience: str = "costly-api",
+                 access_token_seconds: int = ACCESS_TOKEN_SECONDS,
+                 refresh_token_seconds: int = REFRESH_TOKEN_SECONDS):
         if not isinstance(secret, str) or len(secret.encode()) < 32:
             raise TokenConfigurationError("JWT_SECRET_KEY must contain at least 32 bytes")
         self._secret = secret
         self.issuer = issuer
         self.audience = audience
+        self.access_token_seconds = access_token_seconds
+        self.refresh_token_seconds = refresh_token_seconds
 
     @staticmethod
     def _validate_identity(claims: dict[str, Any]) -> None:
@@ -59,14 +63,15 @@ class TokenService:
         return jwt.encode(claims, self._secret, algorithm="HS256")
 
     def create_access_token(self, user: AuthUser) -> str:
-        return self._create(user, "access", ACCESS_TOKEN_SECONDS)
+        return self._create(user, "access", self.access_token_seconds)
 
     def create_refresh_token(self, user: AuthUser) -> str:
-        return self._create(user, "refresh", REFRESH_TOKEN_SECONDS)
+        return self._create(user, "refresh", self.refresh_token_seconds)
 
     def issue(self, user: AuthUser) -> Tokens:
         return Tokens(access_token=self.create_access_token(user),
-                      refresh_token=self.create_refresh_token(user))
+                      refresh_token=self.create_refresh_token(user),
+                      expires_in=self.access_token_seconds)
 
     def decode_token(self, token: str, *, expected_type: str = "access") -> dict[str, Any]:
         if expected_type not in ("access", "refresh"):

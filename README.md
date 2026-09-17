@@ -8,7 +8,7 @@ controle de acesso por papel e isolamento de dados por empresa.
 
 - cadastro estrutural de tenants e usuários;
 - login por e-mail e senha com Argon2id;
-- access token JWT HS256 com validade de 30 minutos;
+- access token JWT HS256 com validade padrão de 5 minutos;
 - refresh token com validade de 7 dias;
 - logout por denylist no Redis;
 - consulta do perfil autenticado em `GET /auth/me`;
@@ -110,6 +110,9 @@ Cole o valor gerado em `JWT_SECRET_KEY`. O arquivo deve ficar assim:
 
 ```env
 JWT_SECRET_KEY=um-segredo-aleatorio-com-pelo-menos-32-bytes
+CREDLY_ENVIRONMENT=development
+CREDLY_ACCESS_TOKEN_TTL_SECONDS=300
+CREDLY_REFRESH_TOKEN_TTL_SECONDS=604800
 CREDLY_DATABASE_URL=postgresql+asyncpg://credly:credly@localhost:5433/credly
 CREDLY_REDIS_URL=redis://localhost:6379/0
 CREDLY_POSTGRES_USER=credly
@@ -124,6 +127,9 @@ Nunca versione `.env` ou uma chave JWT real.
 | Variável | Finalidade | Padrão |
 |---|---|---|
 | `JWT_SECRET_KEY` | assinatura dos JWTs; mínimo de 32 bytes | obrigatória para autenticação |
+| `CREDLY_ENVIRONMENT` | ambiente da aplicação e disponibilidade da documentação | `development` |
+| `CREDLY_ACCESS_TOKEN_TTL_SECONDS` | duração do access token | `300` |
+| `CREDLY_REFRESH_TOKEN_TTL_SECONDS` | duração do refresh token | `604800` |
 | `CREDLY_DATABASE_URL` | URL assíncrona completa do PostgreSQL | montada pelas variáveis abaixo |
 | `CREDLY_REDIS_URL` | conexão Redis | `redis://localhost:6379/0` |
 | `CREDLY_POSTGRES_USER` | usuário PostgreSQL | `credly` |
@@ -197,8 +203,8 @@ Depois de aplicar as migrations e executar o seed:
 3. Envie:
    ```json
    {
-     "email": "admin@empresaa.com",
-     "password": "123456"
+     "email": "--------@xxx",
+     "password": "xxxxxxx"
    }
    ```
 4. Copie apenas o valor de `access_token` da resposta.
@@ -222,8 +228,8 @@ Todos usam a senha de desenvolvimento `123456`.
 | Financeiro B | `financeiro@empresab.com` | `financeiro` | Empresa B |
 | Colaborador B | `colaborador@empresab.com` | `colaborador` | Empresa B |
 
-O seed é destinado a um banco vazio. Para executá-lo novamente, recrie os
-volumes locais ou remova antes os registros criados por ele.
+O seed é idempotente: pode ser executado novamente. Os tenants e usuários de
+desenvolvimento existentes são atualizados sem criar duplicatas.
 
 ## API HTTP
 
@@ -244,6 +250,8 @@ volumes locais ou remova antes os registros criados por ele.
 | GET | `/auth/me` | Bearer access token | perfil do usuário atual |
 
 Os schemas, exemplos e respostas de erro estão publicados no Swagger.
+Em produção (`CREDLY_ENVIRONMENT=production`), `/docs`, `/redoc` e
+`/openapi.json` ficam desabilitados.
 
 #### Login
 
@@ -270,7 +278,7 @@ Resposta 200:
   "access_token": "eyJ...",
   "refresh_token": "eyJ...",
   "token_type": "bearer",
-  "expires_in": 1800
+  "expires_in": 300
 }
 ```
 
@@ -290,13 +298,15 @@ curl -X POST http://localhost:8000/auth/logout \
 ```
 
 O logout é idempotente e retorna 204. Um refresh revogado passa a retornar 401.
+O access token permanece stateless até expirar; o TTL curto padrão de cinco
+minutos limita essa janela. A revogação imediata exigiria alterar o contrato de
+logout, que atualmente recebe apenas o refresh token.
 
 ### Rotas de demonstração de segurança
 
-As rotas `/test-s1-05/*` e `/test-s1-06/*` existem para demonstrar os
-critérios das issues de RBAC e multi-tenancy. Elas não representam endpoints de
-produto e devem ser removidas ou desabilitadas antes de uma publicação de
-produção.
+Os routers usados pelos testes de RBAC e multi-tenancy não são registrados pela
+aplicação normal. Os próprios testes os incluem em instâncias isoladas; portanto,
+`/test-s1-05/*` e `/test-s1-06/*` não existem na API nem no OpenAPI.
 
 ## JWT e segurança
 
@@ -309,7 +319,7 @@ Payload de um access token:
   "role": "admin",
   "type": "access",
   "iat": 1757280000,
-  "exp": 1757281800,
+  "exp": 1757280300,
   "iss": "costly",
   "aud": "costly-api",
   "jti": "uuid-unico-do-token"

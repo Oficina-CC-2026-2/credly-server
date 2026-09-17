@@ -12,6 +12,7 @@ from sqlalchemy import (
     CheckConstraint,
     text,
     Enum,
+    event,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
@@ -102,3 +103,10 @@ class User(Base):
     subordinates: Mapped[List["User"]] = relationship(
         "User", back_populates="manager"
     )
+
+
+@event.listens_for(User, "before_insert")
+@event.listens_for(User, "before_update")
+def normalize_user_email(mapper, connection, target: User) -> None:
+    """Persist one canonical representation for login identity."""
+    target.email = target.email.strip().lower()

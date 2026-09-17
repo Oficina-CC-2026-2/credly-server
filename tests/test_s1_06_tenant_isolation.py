@@ -2,19 +2,13 @@ import asyncio
 import httpx
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import select
 from app.core.middleware.tenant_context import get_current_user_mock
 from app.main import create_app
-from app.db.session import engine as tenant_engine
-from app.db.postgres.models import User
+from app.db.session import async_session_factory, engine as tenant_engine
+from app.db.postgres.models import Tenant, User
 from app.db.repository import BaseRepository
-
-
-async def tenant_a_user():
-    return {
-        "sub": "b8a8b12f-9b1d-4826-8db7-3d9fc2c4b5d8",
-        "tenant_id": "bc715849-43e7-4ffd-9a02-f1d886be6567",
-        "role": "admin",
-    }
+from app.presentation.http.test_s1_06_router import router as tenant_test_router
 
 
 def test_unscoped_query_requires_reason_and_super_admin_context():
@@ -34,7 +28,21 @@ def test_s1_06_all_security_criteria():
     para evitar que o asyncpg reclame de 'different loop' ou 'another operation is in progress'.
     """
     async def run_all_tests():
+        async with async_session_factory() as session:
+            tenant_a = await session.scalar(
+                select(Tenant.id).where(Tenant.cnpj == "11111111111111")
+            )
+        assert tenant_a is not None, "Execute o seed antes dos testes de isolamento."
+
+        async def tenant_a_user():
+            return {
+                "sub": "b8a8b12f-9b1d-4826-8db7-3d9fc2c4b5d8",
+                "tenant_id": str(tenant_a),
+                "role": "admin",
+            }
+
         app = create_app()
+        app.include_router(tenant_test_router)
         app.dependency_overrides[get_current_user_mock] = tenant_a_user
         transport = httpx.ASGITransport(app=app)
 
