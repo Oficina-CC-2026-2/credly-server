@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
@@ -9,6 +10,7 @@ from app.core.middleware.tenant_context import tenant_context
 from app.db.policy_repository import PolicyRepository
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
+from app.modules.policies.service import PolicyVersionService
 from app.presentation.http.dependencies import get_current_user
 from app.presentation.http.policy_schemas import (
     PolicyCreate,
@@ -51,9 +53,16 @@ def get_policy_repository(
     return PolicyRepository(session)
 
 
+def get_policy_version_service(
+    repository: Annotated[PolicyRepository, Depends(get_policy_repository)],
+) -> PolicyVersionService:
+    return PolicyVersionService(repository)
+
+
 router = APIRouter(prefix="/policies", tags=["Políticas de reembolso"])
 Admin = Annotated[AuthenticatedUser, Depends(require_policy_admin)]
 Repository = Annotated[PolicyRepository, Depends(get_policy_repository)]
+VersionService = Annotated[PolicyVersionService, Depends(get_policy_version_service)]
 
 
 def tenant_id_from(user: AuthenticatedUser) -> UUID:
@@ -75,6 +84,13 @@ async def list_policies(user: Admin, repository: Repository):
     return await repository.list_policies(tenant_id_from(user))
 
 
+@router.get("/effective", response_model=PolicyResponse)
+async def get_effective_policy(
+    expense_date: date, user: Admin, service: VersionService
+):
+    return await service.policy_for_expense_date(tenant_id_from(user), expense_date)
+
+
 @router.get("/{policy_id}", response_model=PolicyResponse)
 async def get_policy(policy_id: UUID, user: Admin, repository: Repository):
     return await repository.get_policy(policy_id, tenant_id_from(user))
@@ -82,9 +98,9 @@ async def get_policy(policy_id: UUID, user: Admin, repository: Repository):
 
 @router.patch("/{policy_id}", response_model=PolicyResponse)
 async def update_policy(
-    policy_id: UUID, body: PolicyUpdate, user: Admin, repository: Repository
+    policy_id: UUID, body: PolicyUpdate, user: Admin, service: VersionService
 ):
-    return await repository.update_policy(
+    return await service.edit_active_policy(
         policy_id, tenant_id_from(user), body.model_dump(exclude_unset=True)
     )
 

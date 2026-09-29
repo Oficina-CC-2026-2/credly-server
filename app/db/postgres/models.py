@@ -15,6 +15,7 @@ from sqlalchemy import (
     Enum,
     Index,
     Integer,
+    JSON,
     Numeric,
     Date,
     event,
@@ -39,6 +40,8 @@ class PolicyRuleType(str, enum.Enum):
     limite_por_despesa = "limite_por_despesa"
     limite_por_dia = "limite_por_dia"
     teto_por_viagem = "teto_por_viagem"
+    comprovante_obrigatorio = "comprovante_obrigatorio"
+    categoria_nao_reembolsavel = "categoria_nao_reembolsavel"
 
 
 class Tenant(Base):
@@ -150,6 +153,7 @@ class ReimbursementPolicy(Base):
             "tenant_id",
             unique=True,
             postgresql_where=text("ativa = true"),
+            sqlite_where=text("ativa = 1"),
         ),
     )
 
@@ -170,7 +174,7 @@ class PolicyRule(Base):
     tipo: Mapped[PolicyRuleType] = mapped_column(
         Enum(PolicyRuleType, name="policy_rule_type", native_enum=True), nullable=False
     )
-    valor: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    valor: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
     unidade: Mapped[str] = mapped_column(String(3), nullable=False, default="BRL")
 
     policy: Mapped["ReimbursementPolicy"] = relationship(
@@ -178,9 +182,43 @@ class PolicyRule(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("valor > 0", name="chk_policy_rule_value_positive"),
+        CheckConstraint(
+            "(tipo = 'categoria_nao_reembolsavel' AND valor IS NULL) OR "
+            "(tipo != 'categoria_nao_reembolsavel' AND valor > 0)",
+            name="chk_policy_rule_value_by_type",
+        ),
         CheckConstraint("unidade = 'BRL'", name="chk_policy_rule_unit_brl"),
         Index("ix_policy_rule_policy_id", "policy_id", "id"),
+    )
+
+
+class Expense(Base):
+    """Minimal S3-12 persistence mock until the canonical expense story lands."""
+
+    __tablename__ = "expense"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    trip_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    category_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    expense_date: Mapped[date] = mapped_column(Date, nullable=False)
+    has_receipt: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    policy_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    policy_reasons: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="chk_expense_amount_positive"),
+        CheckConstraint(
+            "policy_status IS NULL OR policy_status IN ('conforme', 'alerta', 'violacao')",
+            name="chk_expense_policy_status",
+        ),
+        Index("ix_expense_tenant_date", "tenant_id", "expense_date"),
+        Index("ix_expense_tenant_trip", "tenant_id", "trip_id"),
     )
 
 

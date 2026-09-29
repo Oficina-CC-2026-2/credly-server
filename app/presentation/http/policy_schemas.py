@@ -59,8 +59,17 @@ class PolicyResponse(BaseModel):
 class RuleCreate(BaseModel):
     category_id: UUID
     tipo: PolicyRuleType
-    valor: Money
+    valor: Money | None = None
     unidade: Literal["BRL"] = "BRL"
+
+    @model_validator(mode="after")
+    def validate_value_for_type(self):
+        if self.tipo == PolicyRuleType.categoria_nao_reembolsavel:
+            if self.valor is not None:
+                raise ValueError("categoria não reembolsável não aceita valor")
+        elif self.valor is None:
+            raise ValueError("esta regra exige um valor positivo")
+        return self
 
 
 class RuleUpdate(PatchModel):
@@ -77,5 +86,5 @@ class RuleResponse(BaseModel):
     policy_id: UUID
     category_id: UUID
     tipo: PolicyRuleType
-    valor: Decimal
+    valor: Decimal | None
     unidade: str

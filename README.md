@@ -494,3 +494,17 @@ ativa.
 
 A persistência adicionada é o mock funcional da S3-09. `category_id` permanece
 como UUID sem foreign key até a integração da tabela oficial de categorias.
+
+### Engine e versionamento de políticas — S3-11 a S3-13
+
+O mock da S3-11 adiciona regras de `comprovante_obrigatorio` e
+`categoria_nao_reembolsavel`. O mock da S3-12 fornece a função pura
+`evaluate(expense, trip_expenses, policy)` em `app/modules/policies/engine.py` e
+os campos persistentes `policy_status` e `policy_reasons` na tabela temporária
+`expense`.
+
+Ao editar uma política ativa ou suas regras, a API preserva a versão anterior,
+cria uma nova versão ativa e copia seu conjunto de regras. A versão aplicável a
+uma despesa é consultada por `vigente_desde <= expense_date`; a rota de consulta
+é `GET /policies/effective?expense_date=AAAA-MM-DD`. Versões históricas são
+imutáveis.

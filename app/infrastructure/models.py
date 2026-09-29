@@ -1,6 +1,7 @@
 """Compatibility exports; canonical PostgreSQL models live in app.db."""
 from app.db.postgres.models import (
     Base,
+    Expense,
     PolicyRule,
     PolicyRuleType,
     ReimbursementPolicy,
@@ -11,6 +12,7 @@ from app.db.postgres.models import (
 
 __all__ = [
     "Base",
+    "Expense",
     "PolicyRule",
     "PolicyRuleType",
     "ReimbursementPolicy",

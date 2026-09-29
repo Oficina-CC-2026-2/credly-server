@@ -209,7 +209,11 @@ def test_rule_crud_supports_all_required_types():
                     json={
                         "category_id": str(UUID(int=index)),
                         "tipo": rule_type.value,
-                        "valor": f"{index * 100}.50",
+                        "valor": (
+                            None
+                            if rule_type == PolicyRuleType.categoria_nao_reembolsavel
+                            else f"{index * 100}.50"
+                        ),
                         "unidade": "BRL",
                     },
                 )
