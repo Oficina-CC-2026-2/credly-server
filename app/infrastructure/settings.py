@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
     jwt_secret: SecretStr | None = Field(
-        default=None, validation_alias=AliasChoices("JWT_SECRET_KEY", "CREDLY_JWT_SECRET"),
+        default=None, validation_alias=AliasChoices("jwt_secret", "JWT_SECRET_KEY", "CREDLY_JWT_SECRET"),
     )
     jwt_issuer: str = "costly"
     jwt_audience: str = "costly-api"

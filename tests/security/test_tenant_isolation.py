@@ -211,4 +211,11 @@ def test_ultimate_security_isolation_s1_08():
             app.dependency_overrides.clear()
             await tenant_engine.dispose()
 
-    asyncio.run(run_tests())
+    async def run_with_cleanup():
+        try:
+            await run_tests()
+        finally:
+            app.dependency_overrides.clear()
+            await tenant_engine.dispose()
+
+    asyncio.run(run_with_cleanup())

@@ -480,3 +480,17 @@ a senha definida no Compose.
 - [Redis](https://redis.io/docs/latest/)
 - [Argon2-cffi](https://argon2-cffi.readthedocs.io/)
 - [PyJWT](https://pyjwt.readthedocs.io/)
+
+## Políticas de reembolso — S3-10
+
+Administradores de tenant gerenciam políticas e regras pelos endpoints
+`/policies` e `/policies/{policy_id}/rules`. O `tenant_id` vem exclusivamente do
+access token validado; acesso a recursos de outro tenant retorna `404`.
+
+As regras aceitam `limite_por_despesa`, `limite_por_dia` e `teto_por_viagem`.
+Os valores são positivos, em BRL e têm no máximo duas casas decimais. O banco
+garante, por índice único parcial, que cada tenant tenha no máximo uma política
+ativa.
+
+A persistência adicionada é o mock funcional da S3-09. `category_id` permanece
+como UUID sem foreign key até a integração da tabela oficial de categorias.

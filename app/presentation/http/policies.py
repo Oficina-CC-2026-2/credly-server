@@ -1,0 +1,148 @@
+from collections.abc import AsyncGenerator
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.middleware.tenant_context import tenant_context
+from app.db.policy_repository import PolicyRepository
+from app.db.session import async_session_factory
+from app.domain.auth import AuthenticatedUser
+from app.presentation.http.dependencies import get_current_user
+from app.presentation.http.policy_schemas import (
+    PolicyCreate,
+    PolicyResponse,
+    PolicyUpdate,
+    RuleCreate,
+    RuleResponse,
+    RuleUpdate,
+)
+
+
+async def require_policy_admin(
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> AsyncGenerator[AuthenticatedUser, None]:
+    if current_user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Operation not permitted")
+    if current_user.tenant_id is None:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "Identidade autenticada sem tenant válido",
+        )
+
+    context_token = tenant_context.set(str(current_user.tenant_id))
+    try:
+        yield current_user
+    finally:
+        tenant_context.reset(context_token)
+
+
+async def get_policy_session() -> AsyncGenerator[AsyncSession, None]:
+    async with async_session_factory() as session:
+        yield session
+
+
+def get_policy_repository(
+    _user: Annotated[AuthenticatedUser, Depends(require_policy_admin)],
+    session: Annotated[AsyncSession, Depends(get_policy_session)],
+) -> PolicyRepository:
+    # Depending on require_policy_admin ensures RLS context exists before checkout.
+    return PolicyRepository(session)
+
+
+router = APIRouter(prefix="/policies", tags=["Políticas de reembolso"])
+Admin = Annotated[AuthenticatedUser, Depends(require_policy_admin)]
+Repository = Annotated[PolicyRepository, Depends(get_policy_repository)]
+
+
+def tenant_id_from(user: AuthenticatedUser) -> UUID:
+    if user.tenant_id is None:  # Defensive: require_policy_admin already rejects it.
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "Identidade autenticada sem tenant válido",
+        )
+    return user.tenant_id
+
+
+@router.post("", response_model=PolicyResponse, status_code=status.HTTP_201_CREATED)
+async def create_policy(body: PolicyCreate, user: Admin, repository: Repository):
+    return await repository.create_policy(tenant_id_from(user), body.model_dump())
+
+
+@router.get("", response_model=list[PolicyResponse])
+async def list_policies(user: Admin, repository: Repository):
+    return await repository.list_policies(tenant_id_from(user))
+
+
+@router.get("/{policy_id}", response_model=PolicyResponse)
+async def get_policy(policy_id: UUID, user: Admin, repository: Repository):
+    return await repository.get_policy(policy_id, tenant_id_from(user))
+
+
+@router.patch("/{policy_id}", response_model=PolicyResponse)
+async def update_policy(
+    policy_id: UUID, body: PolicyUpdate, user: Admin, repository: Repository
+):
+    return await repository.update_policy(
+        policy_id, tenant_id_from(user), body.model_dump(exclude_unset=True)
+    )
+
+
+@router.delete("/{policy_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_policy(
+    policy_id: UUID, user: Admin, repository: Repository
+) -> Response:
+    await repository.delete_policy(policy_id, tenant_id_from(user))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{policy_id}/rules",
+    response_model=RuleResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_rule(
+    policy_id: UUID, body: RuleCreate, user: Admin, repository: Repository
+):
+    return await repository.create_rule(
+        policy_id, tenant_id_from(user), body.model_dump()
+    )
+
+
+@router.get("/{policy_id}/rules", response_model=list[RuleResponse])
+async def list_rules(policy_id: UUID, user: Admin, repository: Repository):
+    return await repository.list_rules(policy_id, tenant_id_from(user))
+
+
+@router.get("/{policy_id}/rules/{rule_id}", response_model=RuleResponse)
+async def get_rule(
+    policy_id: UUID, rule_id: UUID, user: Admin, repository: Repository
+):
+    return await repository.get_rule(policy_id, rule_id, tenant_id_from(user))
+
+
+@router.patch("/{policy_id}/rules/{rule_id}", response_model=RuleResponse)
+async def update_rule(
+    policy_id: UUID,
+    rule_id: UUID,
+    body: RuleUpdate,
+    user: Admin,
+    repository: Repository,
+):
+    return await repository.update_rule(
+        policy_id,
+        rule_id,
+        tenant_id_from(user),
+        body.model_dump(exclude_unset=True),
+    )
+
+
+@router.delete(
+    "/{policy_id}/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_rule(
+    policy_id: UUID, rule_id: UUID, user: Admin, repository: Repository
+) -> Response:
+    await repository.delete_rule(policy_id, rule_id, tenant_id_from(user))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

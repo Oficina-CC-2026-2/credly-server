@@ -1,6 +1,7 @@
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import List, Optional
 
 from sqlalchemy import (
@@ -12,6 +13,10 @@ from sqlalchemy import (
     CheckConstraint,
     text,
     Enum,
+    Index,
+    Integer,
+    Numeric,
+    Date,
     event,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -30,6 +35,12 @@ class UserRole(str, enum.Enum):
     colaborador = "colaborador"
 
 
+class PolicyRuleType(str, enum.Enum):
+    limite_por_despesa = "limite_por_despesa"
+    limite_por_dia = "limite_por_dia"
+    teto_por_viagem = "teto_por_viagem"
+
+
 class Tenant(Base):
     __tablename__ = "tenant"
 
@@ -46,6 +57,9 @@ class Tenant(Base):
     # Relacionamentos
     users: Mapped[List["User"]] = relationship(
         "User", back_populates="tenant", cascade="all, delete-orphan"
+    )
+    reimbursement_policies: Mapped[List["ReimbursementPolicy"]] = relationship(
+        "ReimbursementPolicy", back_populates="tenant", cascade="all, delete-orphan"
     )
 
 
@@ -102,6 +116,71 @@ class User(Base):
     )
     subordinates: Mapped[List["User"]] = relationship(
         "User", back_populates="manager"
+    )
+
+
+class ReimbursementPolicy(Base):
+    """Temporary S3-09 persistence contract used by S3-10."""
+
+    __tablename__ = "reimbursement_policy"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    nome: Mapped[str] = mapped_column(String(200), nullable=False)
+    versao: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    vigente_desde: Mapped[date] = mapped_column(Date, nullable=False)
+    ativa: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    tenant: Mapped["Tenant"] = relationship(
+        "Tenant", back_populates="reimbursement_policies"
+    )
+    rules: Mapped[List["PolicyRule"]] = relationship(
+        "PolicyRule", back_populates="policy", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        CheckConstraint("versao > 0", name="chk_reimbursement_policy_version_positive"),
+        Index("ix_reimbursement_policy_tenant_id", "tenant_id", "id"),
+        Index(
+            "uq_reimbursement_policy_one_active_per_tenant",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("ativa = true"),
+        ),
+    )
+
+
+class PolicyRule(Base):
+    __tablename__ = "policy_rule"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    policy_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("reimbursement_policy.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # Temporary integration point until the canonical category table lands.
+    category_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    tipo: Mapped[PolicyRuleType] = mapped_column(
+        Enum(PolicyRuleType, name="policy_rule_type", native_enum=True), nullable=False
+    )
+    valor: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    unidade: Mapped[str] = mapped_column(String(3), nullable=False, default="BRL")
+
+    policy: Mapped["ReimbursementPolicy"] = relationship(
+        "ReimbursementPolicy", back_populates="rules"
+    )
+
+    __table_args__ = (
+        CheckConstraint("valor > 0", name="chk_policy_rule_value_positive"),
+        CheckConstraint("unidade = 'BRL'", name="chk_policy_rule_unit_brl"),
+        Index("ix_policy_rule_policy_id", "policy_id", "id"),
     )
 
 

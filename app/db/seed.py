@@ -1,10 +1,19 @@
 import asyncio
+from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.infrastructure.models import Tenant, User, UserRole
+from app.infrastructure.models import (
+    PolicyRule,
+    PolicyRuleType,
+    ReimbursementPolicy,
+    Tenant,
+    User,
+    UserRole,
+)
 from app.core.security import hash_password
 from app.infrastructure.settings import get_settings
 
@@ -46,6 +55,61 @@ async def upsert_user(
     user.is_active = True
     await session.flush()
     return user
+
+
+async def upsert_policy_seed(session: AsyncSession, tenant_id: UUID) -> None:
+    policy = await session.scalar(
+        select(ReimbursementPolicy).where(
+            ReimbursementPolicy.tenant_id == tenant_id,
+            ReimbursementPolicy.nome == "Política padrão Empresa A",
+            ReimbursementPolicy.versao == 1,
+        )
+    )
+    if policy is None:
+        has_active_policy = await session.scalar(
+            select(ReimbursementPolicy.id).where(
+                ReimbursementPolicy.tenant_id == tenant_id,
+                ReimbursementPolicy.ativa.is_(True),
+            )
+        )
+        policy = ReimbursementPolicy(
+            tenant_id=tenant_id,
+            nome="Política padrão Empresa A",
+            versao=1,
+            vigente_desde=date.today(),
+            ativa=has_active_policy is None,
+        )
+        session.add(policy)
+        await session.flush()
+
+    rules = (
+        ("10000000-0000-0000-0000-000000000001",
+         PolicyRuleType.limite_por_despesa, Decimal("150.00")),
+        ("10000000-0000-0000-0000-000000000002",
+         PolicyRuleType.limite_por_dia, Decimal("300.00")),
+        ("10000000-0000-0000-0000-000000000003",
+         PolicyRuleType.teto_por_viagem, Decimal("2000.00")),
+    )
+    for category, rule_type, value in rules:
+        category_id = UUID(category)
+        rule = await session.scalar(
+            select(PolicyRule).where(
+                PolicyRule.policy_id == policy.id,
+                PolicyRule.category_id == category_id,
+                PolicyRule.tipo == rule_type,
+            )
+        )
+        if rule is None:
+            session.add(PolicyRule(
+                policy_id=policy.id,
+                category_id=category_id,
+                tipo=rule_type,
+                valor=value,
+                unidade="BRL",
+            ))
+        else:
+            rule.valor = value
+            rule.unidade = "BRL"
 
 
 async def seed():
@@ -100,6 +164,7 @@ async def seed():
                 role=role,
             )
 
+        await upsert_policy_seed(session, tenant_a.id)
         await session.commit()
     
     await engine.dispose()

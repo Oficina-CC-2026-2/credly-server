@@ -27,6 +27,9 @@ def test_s1_06_all_security_criteria():
     Agrupa todos os critérios de segurança em um único loop de eventos assíncronos
     para evitar que o asyncpg reclame de 'different loop' ou 'another operation is in progress'.
     """
+    app = create_app()
+    app.include_router(tenant_test_router)
+
     async def run_all_tests():
         async with async_session_factory() as session:
             tenant_a = await session.scalar(
@@ -41,8 +44,6 @@ def test_s1_06_all_security_criteria():
                 "role": "admin",
             }
 
-        app = create_app()
-        app.include_router(tenant_test_router)
         app.dependency_overrides[get_current_user_mock] = tenant_a_user
         transport = httpx.ASGITransport(app=app)
 
@@ -82,4 +83,11 @@ def test_s1_06_all_security_criteria():
         await tenant_engine.dispose()
 
     # Executa todos os testes dentro de um único event loop do Python
-    asyncio.run(run_all_tests())
+    async def run_with_cleanup():
+        try:
+            await run_all_tests()
+        finally:
+            app.dependency_overrides.clear()
+            await tenant_engine.dispose()
+
+    asyncio.run(run_with_cleanup())
