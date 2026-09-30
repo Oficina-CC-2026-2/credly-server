@@ -87,10 +87,14 @@ async def create_user_with_malicious_payload(
     }
 
     new_user = await repo.create(payload)
-    await session.commit()
+    await session.flush()
+    persisted_tenant_id = new_user.tenant_id
+    # This is a security probe, not application data. Roll it back so repeated
+    # test runs do not pollute the development database.
+    await session.rollback()
 
     return {
-        "mensagem": "Usuário criado. Verifique o tenant salvo em comparação ao enviado.",
+        "mensagem": "Isolamento validado sem persistir o usuário de teste.",
         "tenant_enviado_no_payload": malicious_tenant_id,
-        "tenant_realmente_salvo_no_banco": new_user.tenant_id
+        "tenant_realmente_salvo_no_banco": persisted_tenant_id,
     }

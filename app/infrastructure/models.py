@@ -2,6 +2,8 @@
 from app.db.postgres.models import (
     Base,
     Expense,
+    Invitation,
+    InvitationStatus,
     PolicyRule,
     PolicyRuleType,
     ReimbursementPolicy,
@@ -13,6 +15,8 @@ from app.db.postgres.models import (
 __all__ = [
     "Base",
     "Expense",
+    "Invitation",
+    "InvitationStatus",
     "PolicyRule",
     "PolicyRuleType",
     "ReimbursementPolicy",

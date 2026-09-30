@@ -44,6 +44,13 @@ class PolicyRuleType(str, enum.Enum):
     categoria_nao_reembolsavel = "categoria_nao_reembolsavel"
 
 
+class InvitationStatus(str, enum.Enum):
+    pending = "pending"
+    accepted = "accepted"
+    expired = "expired"
+    revoked = "revoked"
+
+
 class Tenant(Base):
     __tablename__ = "tenant"
 
@@ -53,6 +60,7 @@ class Tenant(Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     cnpj: Mapped[str] = mapped_column(String(14), nullable=False, unique=True)
     plan: Mapped[str] = mapped_column(String(50), nullable=False, server_default="free")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="pendente")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -63,6 +71,47 @@ class Tenant(Base):
     )
     reimbursement_policies: Mapped[List["ReimbursementPolicy"]] = relationship(
         "ReimbursementPolicy", back_populates="tenant", cascade="all, delete-orphan"
+    )
+    invitations: Mapped[List["Invitation"]] = relationship(
+        "Invitation", back_populates="tenant", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        CheckConstraint("status IN ('pendente', 'ativo')", name="chk_tenant_status"),
+    )
+
+
+class Invitation(Base):
+    __tablename__ = "invitation"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[UserRole] = mapped_column(
+        Enum(UserRole, name="user_role", native_enum=True), nullable=False,
+        default=UserRole.admin,
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    status: Mapped[InvitationStatus] = mapped_column(
+        Enum(InvitationStatus, name="invitation_status", native_enum=True),
+        nullable=False,
+        default=InvitationStatus.pending,
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    tenant: Mapped["Tenant"] = relationship("Tenant", back_populates="invitations")
+
+    __table_args__ = (
+        Index("ix_invitation_tenant_email", "tenant_id", "email"),
+        Index("ix_invitation_tenant_status", "tenant_id", "status"),
     )
 
 

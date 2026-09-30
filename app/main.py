@@ -16,6 +16,8 @@ from app.infrastructure.rate_limit import LoginRateLimiter
 from app.infrastructure.session import RedisTokenDenylist, SqlAlchemyUserByIdRepository
 from app.presentation.http.auth import router as auth_router
 from app.presentation.http.policies import router as policies_router
+from app.presentation.http.invites import router as invites_router
+from app.presentation.http.users import router as users_router
 from app.presentation.http.routes import create_system_router
 
 
@@ -107,6 +109,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(create_system_router())
     application.include_router(auth_router)
     application.include_router(policies_router)
+    application.include_router(invites_router)
+    application.include_router(users_router)
     return application
 
 

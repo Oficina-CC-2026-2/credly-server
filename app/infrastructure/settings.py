@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     jwt_audience: str = "costly-api"
     access_token_ttl_seconds: int = Field(default=300, ge=60, le=1800)
     refresh_token_ttl_seconds: int = Field(default=604800, ge=300)
+    invitation_ttl_hours: int = Field(default=72, ge=1, le=720)
+    invitation_acceptance_url: str = "http://localhost:5173/accept-invite"
 
     @field_validator("jwt_secret")
     @classmethod

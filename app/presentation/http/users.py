@@ -1,0 +1,147 @@
+from collections.abc import AsyncGenerator
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.invitations import InvitationConflict, InvitationService
+from app.application.users import (
+    InvalidManagedRole, ManagedUserNotFound, UserAlreadyExists, UserManagementService,
+)
+from app.core.middleware.tenant_context import tenant_context
+from app.domain.auth import AuthenticatedUser
+from app.infrastructure.invitations import ConsoleInvitationNotifier, SqlAlchemyInvitationRepository
+from app.infrastructure.users import SqlAlchemyUserManagementRepository
+from app.presentation.http.dependencies import get_current_user
+
+Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True,
+                                         min_length=3, max_length=320,
+                                         pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+ManagedRole = Literal["admin", "financeiro", "colaborador"]
+
+
+class UserInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "email": "pessoa@empresa.com", "role": "colaborador",
+    }]})
+    email: Email
+    role: ManagedRole = "colaborador"
+
+
+class UserInviteResponse(BaseModel):
+    invitation_id: UUID
+    email: str
+    role: ManagedRole
+    expires_at: datetime
+    message: str = "Convite enviado; o usuário será criado após a aceitação"
+
+
+class UserUpdateRequest(BaseModel):
+    name: Name | None = None
+    role: ManagedRole | None = None
+
+    @model_validator(mode="after")
+    def non_empty(self):
+        if self.name is None and self.role is None:
+            raise ValueError("Informe ao menos um campo")
+        return self
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    name: str
+    email: str
+    tenant_id: UUID
+    role: str
+    is_active: bool
+
+
+async def require_tenant_admin(
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> AsyncGenerator[AuthenticatedUser, None]:
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Apenas admin do tenant pode gerenciar usuários")
+    if user.tenant_id is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Identidade sem tenant válido")
+    token = tenant_context.set(str(user.tenant_id))
+    try:
+        yield user
+    finally:
+        tenant_context.reset(token)
+
+
+async def get_user_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
+    sessions = request.app.state.sessions
+    if sessions is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Banco de dados indisponível")
+    async with sessions() as session:
+        yield session
+
+
+async def get_user_management_service(
+    request: Request,
+    _user: Annotated[AuthenticatedUser, Depends(require_tenant_admin)],
+    session: Annotated[AsyncSession, Depends(get_user_session)],
+) -> UserManagementService:
+    settings = request.app.state.settings
+    invitations = InvitationService(
+        SqlAlchemyInvitationRepository(session), ConsoleInvitationNotifier(),
+        settings.invitation_acceptance_url, settings.invitation_ttl_hours,
+    )
+    return UserManagementService(SqlAlchemyUserManagementRepository(session), invitations)
+
+
+router = APIRouter(prefix="/users", tags=["Usuários"])
+Admin = Annotated[AuthenticatedUser, Depends(require_tenant_admin)]
+Service = Annotated[UserManagementService, Depends(get_user_management_service)]
+
+
+def tenant_id(user: AuthenticatedUser) -> UUID:
+    if user.tenant_id is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Identidade sem tenant válido")
+    return user.tenant_id
+
+
+@router.post("", response_model=UserInviteResponse, status_code=status.HTTP_201_CREATED)
+async def invite_user(body: UserInviteRequest, user: Admin, service: Service):
+    try:
+        invitation = await service.invite(tenant_id(user), body.email, body.role)
+    except UserAlreadyExists as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    except (InvalidManagedRole, InvitationConflict) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+    return UserInviteResponse(
+        invitation_id=invitation.id, email=invitation.email, role=body.role,
+        expires_at=invitation.expires_at,
+    )
+
+
+@router.get("", response_model=list[UserResponse])
+async def list_users(user: Admin, service: Service):
+    return await service.list(tenant_id(user))
+
+
+@router.patch("/{user_id}", response_model=UserResponse)
+async def update_user(user_id: UUID, body: UserUpdateRequest, user: Admin, service: Service):
+    try:
+        return await service.update(
+            tenant_id(user), user_id, body.model_dump(exclude_none=True)
+        )
+    except ManagedUserNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+    except InvalidManagedRole as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+
+
+@router.delete("/{user_id}/deactivate", status_code=status.HTTP_204_NO_CONTENT)
+async def deactivate_user(user_id: UUID, user: Admin, service: Service) -> Response:
+    try:
+        await service.deactivate(tenant_id(user), user_id)
+    except ManagedUserNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
