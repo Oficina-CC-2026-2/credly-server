@@ -14,6 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Only non-reimbursable rules omit a monetary threshold.
     op.drop_constraint("chk_policy_rule_value_positive", "policy_rule", type_="check")
     op.alter_column("policy_rule", "valor", existing_type=sa.Numeric(14, 2), nullable=True)
     op.create_check_constraint(

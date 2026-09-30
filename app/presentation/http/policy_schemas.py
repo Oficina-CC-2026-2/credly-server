@@ -57,6 +57,8 @@ class PolicyResponse(BaseModel):
 
 
 class RuleCreate(BaseModel):
+    """Create a category rule using the same invariants as the policy engine."""
+
     category_id: UUID
     tipo: PolicyRuleType
     valor: Money | None = None

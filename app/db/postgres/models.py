@@ -208,6 +208,8 @@ class ReimbursementPolicy(Base):
 
 
 class PolicyRule(Base):
+    """Persisted category rule, including the two S3-11 blocking rules."""
+
     __tablename__ = "policy_rule"
 
     id: Mapped[uuid.UUID] = mapped_column(

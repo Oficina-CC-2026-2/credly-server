@@ -14,6 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # S3-11 adds receipt-required and non-reimbursable category rules.
     # PostgreSQL requires new enum labels to be committed before a later
     # migration can use them in constraints or data.
     with op.get_context().autocommit_block():

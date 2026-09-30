@@ -31,9 +31,18 @@ class ExpenseInput:
 
 @dataclass(frozen=True)
 class RuleInput:
+    """Validated rule consumed by the side-effect-free policy engine."""
+
     category_id: UUID
     tipo: RuleType
     valor: Decimal | None = None
+
+    def __post_init__(self) -> None:
+        if self.tipo == RuleType.categoria_nao_reembolsavel:
+            if self.valor is not None:
+                raise ValueError("categoria não reembolsável não aceita valor")
+        elif self.valor is None or self.valor <= 0:
+            raise ValueError("esta regra exige um valor positivo")
 
 
 @dataclass(frozen=True)

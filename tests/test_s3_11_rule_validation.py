@@ -34,3 +34,20 @@ def test_non_reimbursable_rule_rejects_value():
 
 def test_expense_mock_contains_policy_evaluation_fields():
     assert {"policy_status", "policy_reasons"} <= set(Expense.__table__.columns.keys())
+
+
+def test_engine_rule_input_enforces_s3_11_invariants():
+    from app.modules.policies.engine import RuleInput, RuleType
+
+    category = uuid4()
+    RuleInput(category, RuleType.comprovante_obrigatorio, Decimal("50.00"))
+    RuleInput(category, RuleType.categoria_nao_reembolsavel)
+
+    with pytest.raises(ValueError, match="valor positivo"):
+        RuleInput(category, RuleType.comprovante_obrigatorio)
+    with pytest.raises(ValueError, match="não aceita valor"):
+        RuleInput(
+            category,
+            RuleType.categoria_nao_reembolsavel,
+            Decimal("1.00"),
+        )
