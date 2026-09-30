@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from app.infrastructure.settings import Settings, get_settings
 from app.presentation.http.routes import create_system_router
 from app.presentation.http import user_routes
+from app.presentation.http import policy_routes
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -14,6 +15,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application.include_router(create_system_router())
     application.include_router(user_routes.router)
+    application.include_router(policy_routes.router)
     return application
 
 app = create_app()
