@@ -14,6 +14,7 @@ from app.infrastructure.models import (
     User,
     UserRole,
 )
+from app.modules.policies.default_policy import seed_default_policy
 from app.core.security import hash_password
 from app.infrastructure.settings import get_settings
 
@@ -57,59 +58,10 @@ async def upsert_user(
     return user
 
 
-async def upsert_policy_seed(session: AsyncSession, tenant_id: UUID) -> None:
-    policy = await session.scalar(
-        select(ReimbursementPolicy).where(
-            ReimbursementPolicy.tenant_id == tenant_id,
-            ReimbursementPolicy.nome == "Política padrão Empresa A",
-            ReimbursementPolicy.versao == 1,
-        )
-    )
-    if policy is None:
-        has_active_policy = await session.scalar(
-            select(ReimbursementPolicy.id).where(
-                ReimbursementPolicy.tenant_id == tenant_id,
-                ReimbursementPolicy.ativa.is_(True),
-            )
-        )
-        policy = ReimbursementPolicy(
-            tenant_id=tenant_id,
-            nome="Política padrão Empresa A",
-            versao=1,
-            vigente_desde=date.today(),
-            ativa=has_active_policy is None,
-        )
-        session.add(policy)
-        await session.flush()
-
-    rules = (
-        ("10000000-0000-0000-0000-000000000001",
-         PolicyRuleType.limite_por_despesa, Decimal("150.00")),
-        ("10000000-0000-0000-0000-000000000002",
-         PolicyRuleType.limite_por_dia, Decimal("300.00")),
-        ("10000000-0000-0000-0000-000000000003",
-         PolicyRuleType.teto_por_viagem, Decimal("2000.00")),
-    )
-    for category, rule_type, value in rules:
-        category_id = UUID(category)
-        rule = await session.scalar(
-            select(PolicyRule).where(
-                PolicyRule.policy_id == policy.id,
-                PolicyRule.category_id == category_id,
-                PolicyRule.tipo == rule_type,
-            )
-        )
-        if rule is None:
-            session.add(PolicyRule(
-                policy_id=policy.id,
-                category_id=category_id,
-                tipo=rule_type,
-                valor=value,
-                unidade="BRL",
-            ))
-        else:
-            rule.valor = value
-            rule.unidade = "BRL"
+async def upsert_policy_seed(
+    session: AsyncSession, tenant_id: UUID, tenant_name: str | None = None
+) -> ReimbursementPolicy:
+    return await seed_default_policy(session, tenant_id, tenant_name=tenant_name)
 
 
 async def seed():
@@ -164,7 +116,8 @@ async def seed():
                 role=role,
             )
 
-        await upsert_policy_seed(session, tenant_a.id)
+        await upsert_policy_seed(session, tenant_a.id, tenant_a.name)
+        await upsert_policy_seed(session, tenant_b.id, tenant_b.name)
         await session.commit()
     
     await engine.dispose()

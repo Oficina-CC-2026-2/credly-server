@@ -11,6 +11,7 @@ from app.application.invitations import (
 )
 from app.db.postgres.models import Invitation, InvitationStatus, Tenant, User, UserRole
 from app.infrastructure.security import hash_password
+from app.modules.policies.default_policy import seed_default_policy
 
 logger = logging.getLogger("credly.notifications")
 
@@ -82,6 +83,7 @@ class SqlAlchemyInvitationRepository:
         tenant.status = "ativo"
         invitation.status = InvitationStatus.accepted
         invitation.accepted_at = now
+        await seed_default_policy(self.session, tenant.id, tenant.name)
         try:
             await self.session.commit()
         except IntegrityError as exc:
