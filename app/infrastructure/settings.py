@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     refresh_token_ttl_seconds: int = Field(default=604800, ge=300)
     invitation_ttl_hours: int = Field(default=72, ge=1, le=720)
     invitation_acceptance_url: str = "http://localhost:5173/accept-invite"
+    mongo_url: SecretStr = SecretStr("mongodb://localhost:27017")
+    mongo_db: str = "credly"
 
     @field_validator("jwt_secret")
     @classmethod

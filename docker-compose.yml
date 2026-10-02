@@ -56,6 +56,16 @@ services:
       timeout: 5s
       retries: 5
 
+  mongo:
+    image: mongo:7-jammy
+    container_name: credly-mongo
+    restart: always
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
 volumes:
   redis_data:
   postgres_data:
+  mongo_data:

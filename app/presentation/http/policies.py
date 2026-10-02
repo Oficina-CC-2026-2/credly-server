@@ -7,6 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.middleware.tenant_context import tenant_context
+from app.db.mongo.collections import (
+    PolicyAuditCollection,
+    get_policy_audit_collection,
+)
 from app.db.policy_repository import PolicyRepository
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
@@ -53,16 +57,26 @@ def get_policy_repository(
     return PolicyRepository(session)
 
 
+def get_policy_audit_collection_dep() -> PolicyAuditCollection:
+    return get_policy_audit_collection()
+
+
 def get_policy_version_service(
     repository: Annotated[PolicyRepository, Depends(get_policy_repository)],
+    audit_collection: Annotated[
+        PolicyAuditCollection, Depends(get_policy_audit_collection_dep)
+    ],
 ) -> PolicyVersionService:
-    return PolicyVersionService(repository)
+    return PolicyVersionService(repository, audit_collection=audit_collection)
 
 
 router = APIRouter(prefix="/policies", tags=["Políticas de reembolso"])
 Admin = Annotated[AuthenticatedUser, Depends(require_policy_admin)]
 Repository = Annotated[PolicyRepository, Depends(get_policy_repository)]
 VersionService = Annotated[PolicyVersionService, Depends(get_policy_version_service)]
+AuditCollectionDep = Annotated[
+    PolicyAuditCollection, Depends(get_policy_audit_collection_dep)
+]
 
 
 def tenant_id_from(user: AuthenticatedUser) -> UUID:
@@ -75,13 +89,18 @@ def tenant_id_from(user: AuthenticatedUser) -> UUID:
 
 
 @router.post("", response_model=PolicyResponse, status_code=status.HTTP_201_CREATED)
-async def create_policy(body: PolicyCreate, user: Admin, repository: Repository):
-    return await repository.create_policy(tenant_id_from(user), body.model_dump())
+async def create_policy(body: PolicyCreate, user: Admin, service: VersionService):
+    return await service.create_policy(tenant_id_from(user), user.id, body.model_dump())
 
 
 @router.get("", response_model=list[PolicyResponse])
 async def list_policies(user: Admin, repository: Repository):
     return await repository.list_policies(tenant_id_from(user))
+
+
+@router.get("/audit", response_model=list[dict])
+async def list_audit_logs(user: Admin, audit_collection: AuditCollectionDep):
+    return await audit_collection.find_by_tenant(tenant_id_from(user))
 
 
 @router.get("/effective", response_model=PolicyResponse)
@@ -96,20 +115,30 @@ async def get_policy(policy_id: UUID, user: Admin, repository: Repository):
     return await repository.get_policy(policy_id, tenant_id_from(user))
 
 
+@router.get("/{policy_id}/audit", response_model=list[dict])
+async def list_policy_audit_logs(
+    policy_id: UUID, user: Admin, audit_collection: AuditCollectionDep
+):
+    return await audit_collection.find_by_tenant(tenant_id_from(user), policy_id)
+
+
 @router.patch("/{policy_id}", response_model=PolicyResponse)
 async def update_policy(
     policy_id: UUID, body: PolicyUpdate, user: Admin, service: VersionService
 ):
     return await service.edit_active_policy(
-        policy_id, tenant_id_from(user), body.model_dump(exclude_unset=True)
+        policy_id,
+        tenant_id_from(user),
+        body.model_dump(exclude_unset=True),
+        user_id=user.id,
     )
 
 
 @router.delete("/{policy_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_policy(
-    policy_id: UUID, user: Admin, repository: Repository
+    policy_id: UUID, user: Admin, service: VersionService
 ) -> Response:
-    await repository.delete_policy(policy_id, tenant_id_from(user))
+    await service.delete_policy(policy_id, tenant_id_from(user), user_id=user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
