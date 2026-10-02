@@ -3,13 +3,18 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.invitations import InvitationConflict, InvitationService
 from app.application.users import (
-    InvalidManagedRole, ManagedUserNotFound, UserAlreadyExists, UserManagementService,
+    EmptyCSVError,
+    InvalidCSVHeader,
+    InvalidManagedRole,
+    ManagedUserNotFound,
+    UserAlreadyExists,
+    UserManagementService,
 )
 from app.core.middleware.tenant_context import tenant_context
 from app.domain.auth import AuthenticatedUser
@@ -59,6 +64,33 @@ class UserResponse(BaseModel):
     tenant_id: UUID
     role: str
     is_active: bool
+
+
+class AcceptedRowResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    line: int
+    name: str
+    email: str
+    role: str
+    invitation_id: UUID | None = None
+
+
+class RejectedRowResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    line: int
+    name: str
+    email: str
+    role: str
+    reasons: list[str]
+
+
+class UserImportResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    total_rows: int
+    accepted_count: int
+    rejected_count: int
+    accepted: list[AcceptedRowResponse]
+    rejected: list[RejectedRowResponse]
 
 
 async def require_tenant_admin(
@@ -145,3 +177,17 @@ async def deactivate_user(user_id: UUID, user: Admin, service: Service) -> Respo
     except ManagedUserNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/import", response_model=UserImportResponse, status_code=status.HTTP_200_OK)
+async def import_users(
+    user: Admin,
+    service: Service,
+    file: UploadFile = File(..., description="Arquivo CSV de colaboradores contendo nome, e-mail e role"),
+) -> UserImportResponse:
+    try:
+        content = await file.read()
+        return await service.import_csv(tenant_id(user), content)
+    except (InvalidCSVHeader, EmptyCSVError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+
