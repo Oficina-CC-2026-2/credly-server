@@ -15,6 +15,12 @@ from app.modules.policies.engine import (
 class VersionedPolicyRepository(Protocol):
     async def update_policy(self, policy_id: UUID, tenant_id: UUID, values: dict[str, Any]): ...
     async def get_effective_policy(self, tenant_id: UUID, expense_date: date): ...
+    async def get_rule(self, policy_id: UUID, rule_id: UUID, tenant_id: UUID): ...
+    async def create_rule(self, policy_id: UUID, tenant_id: UUID, values: dict[str, Any]): ...
+    async def update_rule(
+        self, policy_id: UUID, rule_id: UUID, tenant_id: UUID, values: dict[str, Any]
+    ): ...
+    async def delete_rule(self, policy_id: UUID, rule_id: UUID, tenant_id: UUID) -> UUID: ...
 
 
 def policy_snapshot(policy: Any) -> dict[str, Any] | None:
@@ -47,6 +53,20 @@ def policy_snapshot(policy: Any) -> dict[str, Any] | None:
         "vigente_desde": getattr(policy, "vigente_desde", None),
         "ativa": getattr(policy, "ativa", None),
         "rules": rules_data,
+    }
+
+
+def rule_snapshot(rule: Any) -> dict[str, Any] | None:
+    if rule is None:
+        return None
+    tipo = getattr(rule, "tipo", None)
+    return {
+        "id": getattr(rule, "id", None),
+        "policy_id": getattr(rule, "policy_id", None),
+        "category_id": getattr(rule, "category_id", None),
+        "tipo": getattr(tipo, "value", tipo),
+        "valor": getattr(rule, "valor", None),
+        "unidade": getattr(rule, "unidade", None),
     }
 
 
@@ -109,6 +129,8 @@ class PolicyVersionService:
                 pass
 
         updated = await self.repository.update_policy(policy_id, tenant_id, changes)
+        if hasattr(self.repository, "get_policy"):
+            updated = await self.repository.get_policy(updated.id, tenant_id)
 
         if user_id is not None:
             action = "desativacao" if changes.get("ativa") is False else "edicao"
@@ -150,6 +172,56 @@ class PolicyVersionService:
     ):
         return await self.edit_active_policy(
             policy_id, tenant_id, {"ativa": False}, user_id=user_id
+        )
+
+    async def create_rule(
+        self, policy_id: UUID, tenant_id: UUID, user_id: UUID, values: dict[str, Any]
+    ):
+        created = await self.repository.create_rule(policy_id, tenant_id, values)
+        await self._audit(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            policy_id=created.policy_id,
+            action="regra_criacao",
+            antes=None,
+            depois=rule_snapshot(created),
+        )
+        return created
+
+    async def update_rule(
+        self, policy_id: UUID, rule_id: UUID, tenant_id: UUID,
+        user_id: UUID, values: dict[str, Any],
+    ):
+        before_rule = await self.repository.get_rule(policy_id, rule_id, tenant_id)
+        antes = rule_snapshot(before_rule)
+        updated = await self.repository.update_rule(
+            policy_id, rule_id, tenant_id, values
+        )
+        await self._audit(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            policy_id=updated.policy_id,
+            action="regra_edicao",
+            antes=antes,
+            depois=rule_snapshot(updated),
+        )
+        return updated
+
+    async def delete_rule(
+        self, policy_id: UUID, rule_id: UUID, tenant_id: UUID, user_id: UUID
+    ) -> None:
+        before_rule = await self.repository.get_rule(policy_id, rule_id, tenant_id)
+        antes = rule_snapshot(before_rule)
+        affected_policy_id = await self.repository.delete_rule(
+            policy_id, rule_id, tenant_id
+        )
+        await self._audit(
+            user_id=user_id,
+            tenant_id=tenant_id,
+            policy_id=affected_policy_id,
+            action="regra_desativacao",
+            antes=antes,
+            depois=None,
         )
 
     async def policy_for_expense_date(self, tenant_id: UUID, expense_date: date):

@@ -45,10 +45,12 @@ class FakeUsers:
 class FakeInvitations:
     def __init__(self):
         self.calls = []
+        self.names = []
 
-    async def issue(self, tenant_id: UUID, email: str, role: str):
+    async def issue(self, tenant_id: UUID, email: str, role: str, name: str | None = None):
         invitation_id = uuid4()
         self.calls.append((tenant_id, email, role))
+        self.names.append(name)
         return SimpleNamespace(
             id=invitation_id,
             email=email,
@@ -98,6 +100,7 @@ def test_import_csv_all_valid():
         assert invitations.calls[0] == (TENANT_A, "ana@empresa.com", "admin")
         assert invitations.calls[1] == (TENANT_A, "carlos@empresa.com", "financeiro")
         assert invitations.calls[2] == (TENANT_A, "beatriz@empresa.com", "colaborador")
+        assert invitations.names == ["Ana Silva", "Carlos Lima", "Beatriz Souza"]
 
     asyncio.run(scenario())
 
@@ -315,5 +318,33 @@ def test_http_endpoint_invalid_csv_header_returns_422():
 
         assert response.status_code == 422
         assert "cabeçalho" in response.json()["detail"].lower()
+
+    asyncio.run(scenario())
+
+
+def test_http_rejects_csv_larger_than_two_megabytes():
+    async def scenario():
+        users = FakeUsers()
+        invitations = FakeInvitations()
+        service = UserManagementService(users, invitations)
+        app = FastAPI()
+        app.include_router(router)
+
+        async def service_override():
+            return service
+
+        async def admin():
+            return AuthenticatedUser(id=uuid4(), tenant_id=TENANT_A, role="admin")
+
+        app.dependency_overrides[get_user_management_service] = service_override
+        app.dependency_overrides[get_current_user] = admin
+        oversized = b"nome,email,role\n" + b"a" * (2 * 1024 * 1024)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/users/import",
+                files={"file": ("large.csv", oversized, "text/csv")},
+            )
+        assert response.status_code == 413
+        assert invitations.calls == []
 
     asyncio.run(scenario())

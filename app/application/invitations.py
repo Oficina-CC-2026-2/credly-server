@@ -37,8 +37,11 @@ class CreatedInvitation:
 
 
 class InvitationRepository(Protocol):
-    async def issue(self, tenant_id: UUID, email: str, role: str, token_hash: str, expires_at: datetime): ...
-    async def accept(self, token_hash: str, name: str, password: str): ...
+    async def issue(
+        self, tenant_id: UUID, email: str, role: str, token_hash: str,
+        expires_at: datetime, name: str | None = None,
+    ): ...
+    async def accept(self, token_hash: str, name: str | None, password: str): ...
 
 
 class InvitationNotifier(Protocol):
@@ -57,12 +60,15 @@ class InvitationService:
         self.acceptance_base_url = acceptance_base_url.rstrip("/")
         self.ttl_hours = ttl_hours
 
-    async def issue(self, tenant_id: UUID, email: str, role: str = "admin") -> CreatedInvitation:
+    async def issue(
+        self, tenant_id: UUID, email: str, role: str = "admin", name: str | None = None,
+    ) -> CreatedInvitation:
         normalized_email = email.strip().lower()
         raw_token = token_urlsafe(32)
         expires_at = datetime.now(timezone.utc) + timedelta(hours=self.ttl_hours)
         invitation = await self.repository.issue(
-            tenant_id, normalized_email, role, hash_invitation_token(raw_token), expires_at
+            tenant_id, normalized_email, role, hash_invitation_token(raw_token), expires_at,
+            name=name.strip() if name else None,
         )
         await self.notifier.send_invitation(
             normalized_email, f"{self.acceptance_base_url}?token={raw_token}"
@@ -73,5 +79,7 @@ class InvitationService:
     async def resend(self, tenant_id: UUID, email: str, role: str = "admin") -> CreatedInvitation:
         return await self.issue(tenant_id, email, role)
 
-    async def accept(self, token: str, name: str, password: str):
-        return await self.repository.accept(hash_invitation_token(token), name.strip(), password)
+    async def accept(self, token: str, name: str | None, password: str):
+        return await self.repository.accept(
+            hash_invitation_token(token), name.strip() if name else None, password
+        )

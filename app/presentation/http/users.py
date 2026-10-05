@@ -179,6 +179,9 @@ async def deactivate_user(user_id: UUID, user: Admin, service: Service) -> Respo
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+MAX_CSV_BYTES = 2 * 1024 * 1024
+
+
 @router.post("/import", response_model=UserImportResponse, status_code=status.HTTP_200_OK)
 async def import_users(
     user: Admin,
@@ -186,7 +189,12 @@ async def import_users(
     file: UploadFile = File(..., description="Arquivo CSV de colaboradores contendo nome, e-mail e role"),
 ) -> UserImportResponse:
     try:
-        content = await file.read()
+        content = await file.read(MAX_CSV_BYTES + 1)
+        if len(content) > MAX_CSV_BYTES:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                "O arquivo CSV não pode exceder 2 MB",
+            )
         return await service.import_csv(tenant_id(user), content)
     except (InvalidCSVHeader, EmptyCSVError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None

@@ -32,8 +32,10 @@ class SqlAlchemyInvitationRepository:
                 {"key": key, "value": value},
             )
 
-    async def issue(self, tenant_id: UUID, email: str, role: str, token_hash: str,
-                    expires_at: datetime) -> Invitation:
+    async def issue(
+        self, tenant_id: UUID, email: str, role: str, token_hash: str,
+        expires_at: datetime, name: str | None = None,
+    ) -> Invitation:
         await self._set_local("app.current_tenant", str(tenant_id))
         await self.session.execute(
             update(Invitation).where(
@@ -42,7 +44,8 @@ class SqlAlchemyInvitationRepository:
                 Invitation.status == InvitationStatus.pending,
             ).values(status=InvitationStatus.revoked)
         )
-        invitation = Invitation(tenant_id=tenant_id, email=email, role=UserRole(role),
+        invitation = Invitation(tenant_id=tenant_id, email=email, name=name,
+                                role=UserRole(role),
                                 token_hash=token_hash, expires_at=expires_at,
                                 status=InvitationStatus.pending)
         self.session.add(invitation)
@@ -54,7 +57,7 @@ class SqlAlchemyInvitationRepository:
         await self.session.refresh(invitation)
         return invitation
 
-    async def accept(self, token_hash: str, name: str, password: str) -> User:
+    async def accept(self, token_hash: str, name: str | None, password: str) -> User:
         await self._set_local("app.current_invitation_token", token_hash)
         invitation = await self.session.scalar(
             select(Invitation).where(Invitation.token_hash == token_hash).with_for_update()
@@ -76,7 +79,10 @@ class SqlAlchemyInvitationRepository:
         tenant = await self.session.get(Tenant, invitation.tenant_id)
         if tenant is None:
             raise InvitationNotFound("Tenant do convite não encontrado")
-        user = User(tenant_id=invitation.tenant_id, name=name, email=invitation.email,
+        resolved_name = invitation.name or (name.strip() if name else "")
+        if not resolved_name:
+            raise InvitationConflict("Nome é obrigatório para aceitar o convite")
+        user = User(tenant_id=invitation.tenant_id, name=resolved_name, email=invitation.email,
                     hashed_password=hash_password(password), role=invitation.role,
                     is_active=True)
         self.session.add(user)

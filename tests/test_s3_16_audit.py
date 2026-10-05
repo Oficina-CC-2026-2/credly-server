@@ -287,3 +287,82 @@ def test_http_audit_endpoints():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_rule_mutations_generate_audit_logs():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        audit = InMemoryPolicyAuditCollection()
+
+        async with sessions() as session:
+            tenant = Tenant(name="Rule Audit", cnpj="55667788000155")
+            session.add(tenant)
+            await session.flush()
+            policy = ReimbursementPolicy(
+                tenant_id=tenant.id,
+                nome="Policy",
+                versao=1,
+                vigente_desde=date.today(),
+                ativa=False,
+            )
+            session.add(policy)
+            await session.commit()
+            service = PolicyVersionService(PolicyRepository(session), audit)
+            rule = await service.create_rule(
+                policy.id,
+                tenant.id,
+                ADMIN_USER_ID,
+                {
+                    "category_id": uuid4(),
+                    "tipo": PolicyRuleType.limite_por_despesa,
+                    "valor": Decimal("100.00"),
+                    "unidade": "BRL",
+                },
+            )
+            updated = await service.update_rule(
+                policy.id, rule.id, tenant.id, ADMIN_USER_ID,
+                {"valor": Decimal("120.00")},
+            )
+            await service.delete_rule(policy.id, updated.id, tenant.id, ADMIN_USER_ID)
+            logs = await audit.find_by_tenant(tenant.id)
+            assert [item["action"] for item in logs] == [
+                "regra_desativacao", "regra_edicao", "regra_criacao"
+            ]
+            assert logs[1]["antes"]["valor"] == "100.00"
+            assert logs[1]["depois"]["valor"] == "120.00"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_active_policy_deactivation_is_real_and_audited():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        audit = InMemoryPolicyAuditCollection()
+        async with sessions() as session:
+            tenant = Tenant(name="Deactivate Audit", cnpj="66778899000144")
+            session.add(tenant)
+            await session.flush()
+            policy = ReimbursementPolicy(
+                tenant_id=tenant.id, nome="Active", versao=1,
+                vigente_desde=date.today(), ativa=True,
+            )
+            session.add(policy)
+            await session.commit()
+            service = PolicyVersionService(PolicyRepository(session), audit)
+            result = await service.deactivate_policy(policy.id, tenant.id, ADMIN_USER_ID)
+            assert result.id == policy.id
+            assert result.ativa is False
+            logs = await audit.find_by_tenant(tenant.id)
+            assert logs[0]["action"] == "desativacao"
+            assert logs[0]["antes"]["ativa"] is True
+            assert logs[0]["depois"]["ativa"] is False
+        await engine.dispose()
+
+    asyncio.run(scenario())

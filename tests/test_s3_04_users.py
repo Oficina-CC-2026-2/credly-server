@@ -37,7 +37,7 @@ class FakeInvitations:
     def __init__(self):
         self.calls = []
 
-    async def issue(self, tenant_id, email, role):
+    async def issue(self, tenant_id, email, role, name=None):
         self.calls.append((tenant_id, email, role))
         return SimpleNamespace(id=uuid4(), email=email, role=role,
                                expires_at=datetime.now(timezone.utc))

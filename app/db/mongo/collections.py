@@ -137,20 +137,21 @@ class MongoPolicyAuditCollection:
         return docs
 
 
-_shared_in_memory_audit: InMemoryPolicyAuditCollection = InMemoryPolicyAuditCollection()
+_mongo_clients: dict[str, Any] = {}
+_test_audit_collection = InMemoryPolicyAuditCollection()
 
 
 def get_policy_audit_collection(settings: Settings | None = None) -> PolicyAuditCollection:
-    """Retorna a collection de auditoria (MongoDB oficial com fallback para in-memory)."""
+    """Return the configured MongoDB collection; production never falls back silently."""
     app_settings = settings or get_settings()
-    try:
-        from motor.motor_asyncio import AsyncIOMotorClient  # type: ignore
+    if app_settings.environment == "test":
+        return _test_audit_collection
 
-        client = AsyncIOMotorClient(
-            app_settings.mongo_url.get_secret_value(),
-            serverSelectionTimeoutMS=2000,
-        )
-        database = client[app_settings.mongo_db]
-        return MongoPolicyAuditCollection(database["policy_audit"])
-    except Exception:
-        return _shared_in_memory_audit
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    mongo_url = app_settings.mongo_url.get_secret_value()
+    client = _mongo_clients.get(mongo_url)
+    if client is None:
+        client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=2000)
+        _mongo_clients[mongo_url] = client
+    return MongoPolicyAuditCollection(client[app_settings.mongo_db]["policy_audit"])

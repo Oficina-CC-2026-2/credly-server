@@ -35,6 +35,11 @@ class PolicyRepository:
                     status.HTTP_409_CONFLICT,
                     "O tenant já possui uma política ativa",
                 ) from exc
+            if constraint_name == "uq_reimbursement_policy_tenant_version":
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Esta versão de política já existe para o tenant",
+                ) from exc
             raise
 
     async def list_policies(self, tenant_id: UUID) -> list[ReimbursementPolicy]:
@@ -50,7 +55,9 @@ class PolicyRepository:
 
     async def get_policy(self, policy_id: UUID, tenant_id: UUID) -> ReimbursementPolicy:
         policy = await self.session.scalar(
-            select(ReimbursementPolicy).where(
+            select(ReimbursementPolicy).options(
+                selectinload(ReimbursementPolicy.rules)
+            ).where(
                 ReimbursementPolicy.id == policy_id,
                 ReimbursementPolicy.tenant_id == tenant_id,
             )
@@ -106,6 +113,7 @@ class PolicyRepository:
                 ReimbursementPolicy.id == policy_id,
                 ReimbursementPolicy.tenant_id == tenant_id,
             )
+            .execution_options(populate_existing=True)
             .with_for_update()
         )
         if policy is None:
@@ -172,6 +180,11 @@ class PolicyRepository:
         self, policy_id: UUID, tenant_id: UUID, values: dict[str, Any]
     ) -> ReimbursementPolicy:
         policy = await self._locked_policy(policy_id, tenant_id)
+        if policy.ativa and values.get("ativa") is False:
+            policy.ativa = False
+            await self._commit()
+            await self.session.refresh(policy)
+            return policy
         if policy.ativa:
             new_policy, _ = await self._clone_active_policy(policy, values)
             await self._commit()
@@ -280,7 +293,7 @@ class PolicyRepository:
 
     async def delete_rule(
         self, policy_id: UUID, rule_id: UUID, tenant_id: UUID
-    ) -> None:
+    ) -> UUID:
         policy = await self._locked_policy(policy_id, tenant_id)
         old_rule = next((rule for rule in policy.rules if rule.id == rule_id), None)
         if old_rule is None:
@@ -292,5 +305,7 @@ class PolicyRepository:
             raise HTTPException(status.HTTP_409_CONFLICT, "Versões históricas são imutáveis")
         else:
             target = old_rule
+        affected_policy_id = target.policy_id
         await self.session.delete(target)
         await self._commit()
+        return affected_policy_id

@@ -31,7 +31,7 @@ class FakeRepository:
     def __init__(self):
         self.issued = []
 
-    async def issue(self, tenant_id, email, role, token_hash, expires_at):
+    async def issue(self, tenant_id, email, role, token_hash, expires_at, name=None):
         item = SimpleNamespace(id=uuid4(), tenant_id=tenant_id, email=email,
                                role=SimpleNamespace(value=role),
                                token_hash=token_hash, expires_at=expires_at)

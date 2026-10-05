@@ -35,7 +35,7 @@ class AcceptInvitationRequest(BaseModel):
         "token": "token-recebido-por-email", "name": "Ana Silva", "password": "senha-segura",
     }]})
     token: str = Field(min_length=32, max_length=256)
-    name: Name
+    name: Name | None = None
     password: SecretStr = Field(min_length=8, max_length=1024)
 
 

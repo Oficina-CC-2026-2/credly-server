@@ -148,10 +148,10 @@ async def delete_policy(
     status_code=status.HTTP_201_CREATED,
 )
 async def create_rule(
-    policy_id: UUID, body: RuleCreate, user: Admin, repository: Repository
+    policy_id: UUID, body: RuleCreate, user: Admin, service: VersionService
 ):
-    return await repository.create_rule(
-        policy_id, tenant_id_from(user), body.model_dump()
+    return await service.create_rule(
+        policy_id, tenant_id_from(user), user.id, body.model_dump()
     )
 
 
@@ -173,12 +173,13 @@ async def update_rule(
     rule_id: UUID,
     body: RuleUpdate,
     user: Admin,
-    repository: Repository,
+    service: VersionService,
 ):
-    return await repository.update_rule(
+    return await service.update_rule(
         policy_id,
         rule_id,
         tenant_id_from(user),
+        user.id,
         body.model_dump(exclude_unset=True),
     )
 
@@ -187,7 +188,7 @@ async def update_rule(
     "/{policy_id}/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 async def delete_rule(
-    policy_id: UUID, rule_id: UUID, user: Admin, repository: Repository
+    policy_id: UUID, rule_id: UUID, user: Admin, service: VersionService
 ) -> Response:
-    await repository.delete_rule(policy_id, rule_id, tenant_id_from(user))
+    await service.delete_rule(policy_id, rule_id, tenant_id_from(user), user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

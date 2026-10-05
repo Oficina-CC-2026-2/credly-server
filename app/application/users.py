@@ -227,7 +227,7 @@ class UserManagementService:
         for item in approved_to_save:
             try:
                 invitation = await self.invitations.issue(
-                    tenant_id, item["email"], item["role"]
+                    tenant_id, item["email"], item["role"], name=item["name"]
                 )
                 invitation_id = getattr(invitation, "id", None)
                 accepted.append(

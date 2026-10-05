@@ -16,6 +16,8 @@ services:
       CREDLY_POSTGRES_PORT: "5432"
       CREDLY_REDIS_URL: redis://redis:6379/0
       CREDLY_ENVIRONMENT: ${CREDLY_ENVIRONMENT:-development}
+      CREDLY_MONGO_URL: mongodb://mongo:27017
+      CREDLY_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
       CREDLY_ACCESS_TOKEN_TTL_SECONDS: ${CREDLY_ACCESS_TOKEN_TTL_SECONDS:-300}
       CREDLY_REFRESH_TOKEN_TTL_SECONDS: ${CREDLY_REFRESH_TOKEN_TTL_SECONDS:-604800}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-${CREDLY_JWT_SECRET:?Configure JWT_SECRET_KEY}}
@@ -23,6 +25,8 @@ services:
       redis:
         condition: service_healthy
       db:
+        condition: service_healthy
+      mongo:
         condition: service_healthy
 
   db:
@@ -64,6 +68,11 @@ services:
       - "27017:27017"
     volumes:
       - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   redis_data:
