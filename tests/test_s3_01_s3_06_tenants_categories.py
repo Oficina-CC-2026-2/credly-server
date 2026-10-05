@@ -70,8 +70,17 @@ def test_only_super_admin_creates_pending_tenant_with_default_categories():
                 )
             )
             tenant = await database.get(Tenant, tenant_id)
+            policy = await database.scalar(
+                select(ReimbursementPolicy).where(
+                    ReimbursementPolicy.tenant_id == tenant_id,
+                    ReimbursementPolicy.ativa.is_(True),
+                )
+            )
         assert names == set(STANDARD_CATEGORIES)
         assert tenant is not None and tenant.updated_at is not None
+        assert policy is not None
+        assert policy.nome == "Política Padrão - Empresa Nova"
+        assert policy.versao == 1
 
         admin = AuthenticatedUser(id=uuid4(), tenant_id=tenant_id, role="admin")
         async with sessions() as database:

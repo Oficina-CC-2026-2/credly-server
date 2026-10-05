@@ -12,7 +12,7 @@ from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
 from app.presentation.http.dependencies import get_current_user
 from app.domain.cnpj import is_valid_cnpj, normalize_cnpj
-from app.modules.policies.default_policy import seed_default_categories
+from app.modules.policies.default_policy import seed_default_policy
 
 class TenantCreate(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -101,7 +101,7 @@ async def create_tenant(body: TenantCreate, user: User, db: Session):
             raise HTTPException(status.HTTP_409_CONFLICT, 'CNPJ já cadastrado')
         db.add(tenant)
         await db.flush()
-        await seed_default_categories(db, tenant.id)
+        await seed_default_policy(db, tenant.id, tenant.name)
         await db.commit()
         await db.refresh(tenant)
     except IntegrityError as exc:
