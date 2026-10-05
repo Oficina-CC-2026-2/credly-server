@@ -32,7 +32,8 @@ class EmptyCSVError(UserManagementError):
     pass
 
 
-MANAGED_ROLES = frozenset({"admin", "financeiro", "colaborador"})
+MANAGED_ROLES = frozenset({"admin", "user"})
+PERSISTED_ROLE = {"admin": "admin", "user": "colaborador"}
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -85,7 +86,9 @@ class UserManagementService:
         normalized = email.strip().lower()
         if await self.repository.find_by_email(tenant_id, normalized) is not None:
             raise UserAlreadyExists("Já existe um usuário com este e-mail no tenant")
-        return await self.invitations.issue(tenant_id, normalized, role)
+        return await self.invitations.issue(
+            tenant_id, normalized, PERSISTED_ROLE[role]
+        )
 
     async def list(self, tenant_id: UUID):
         return await self.repository.list_by_tenant(tenant_id)
@@ -93,6 +96,7 @@ class UserManagementService:
     async def update(self, tenant_id: UUID, user_id: UUID, changes: dict):
         if "role" in changes:
             self.validate_role(changes["role"])
+            changes = {**changes, "role": PERSISTED_ROLE[changes["role"]]}
         return await self.repository.update(tenant_id, user_id, changes)
 
     async def deactivate(self, tenant_id: UUID, user_id: UUID):
@@ -181,7 +185,7 @@ class UserManagementService:
                 seen_emails.add(normalized_email)
 
             # Validação da role
-            normalized_role = raw_role.lower() if raw_role else "colaborador"
+            normalized_role = raw_role.lower() if raw_role else "user"
             if normalized_role not in MANAGED_ROLES:
                 reasons.append(
                     f"Role '{raw_role}' inválida. Roles permitidas: {', '.join(sorted(MANAGED_ROLES))}"
@@ -193,7 +197,7 @@ class UserManagementService:
                         line=line_number,
                         name=raw_name,
                         email=raw_email,
-                        role=raw_role or "colaborador",
+                        role=raw_role or "user",
                         reasons=reasons,
                     )
                 )
@@ -227,7 +231,10 @@ class UserManagementService:
         for item in approved_to_save:
             try:
                 invitation = await self.invitations.issue(
-                    tenant_id, item["email"], item["role"], name=item["name"]
+                    tenant_id,
+                    item["email"],
+                    PERSISTED_ROLE[item["role"]],
+                    name=item["name"],
                 )
                 invitation_id = getattr(invitation, "id", None)
                 accepted.append(

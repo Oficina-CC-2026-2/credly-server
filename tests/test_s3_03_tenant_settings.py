@@ -3,8 +3,9 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.db.postgres.models import Tenant
+from app.db.postgres.models import Base, Tenant
 from app.domain.auth import AuthenticatedUser
 from app.main import create_app
 from app.presentation.http.dependencies import get_current_user
@@ -145,3 +146,67 @@ def test_missing_tenant_returns_404():
     missing = uuid4()
     assert call(db, "GET", tenant_id=missing).status_code == 404
     assert call(db, "PATCH", {"name": "X"}, tenant_id=missing).status_code == 404
+
+
+def test_super_admin_updates_name_cnpj_and_plan_with_validation():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        tenant_a, tenant_b = uuid4(), uuid4()
+        async with sessions() as database:
+            database.add_all([
+                Tenant(id=tenant_a, name="Empresa A", cnpj="11222333000181"),
+                Tenant(id=tenant_b, name="Empresa B", cnpj="45723174000110"),
+            ])
+            await database.commit()
+
+        async def session_override():
+            async with sessions() as database:
+                yield database
+
+        async def super_admin():
+            return AuthenticatedUser(id=uuid4(), tenant_id=None, role="super_admin")
+
+        app = create_app()
+        app.dependency_overrides[get_current_user] = super_admin
+        app.dependency_overrides[tenant_session] = session_override
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            updated = await client.patch(
+                f"/tenants/{tenant_a}",
+                json={
+                    "name": "Empresa A Premium",
+                    "cnpj": "11.444.777/0001-61",
+                    "plan": "enterprise",
+                },
+            )
+            duplicate = await client.patch(
+                f"/tenants/{tenant_a}", json={"cnpj": "45.723.174/0001-10"}
+            )
+            invalid = await client.patch(
+                f"/tenants/{tenant_a}", json={"cnpj": "11.444.777/0001-62"}
+            )
+        assert updated.status_code == 200
+        assert updated.json()["name"] == "Empresa A Premium"
+        assert updated.json()["cnpj"] == "11444777000161"
+        assert updated.json()["plan"] == "enterprise"
+        assert duplicate.status_code == 409
+        assert invalid.status_code == 422
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_admin_cannot_use_super_admin_tenant_update():
+    async def scenario():
+        db = FakeTenantSession()
+        async with await client_for(db, role="admin", tenant_id=TENANT_A) as client:
+            response = await client.patch(
+                f"/tenants/{TENANT_A}", json={"plan": "enterprise"}
+            )
+        assert response.status_code == 403
+
+    asyncio.run(scenario())

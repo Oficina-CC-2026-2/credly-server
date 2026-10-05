@@ -23,6 +23,7 @@ class FakeUsers:
     def __init__(self):
         self.existing = None
         self.last_tenant = None
+        self.last_changes = None
 
     async def find_by_email(self, tenant_id, email):
         self.last_tenant = tenant_id
@@ -31,6 +32,11 @@ class FakeUsers:
     async def list_by_tenant(self, tenant_id):
         self.last_tenant = tenant_id
         return []
+
+    async def update(self, tenant_id, user_id, changes):
+        self.last_tenant = tenant_id
+        self.last_changes = changes
+        return SimpleNamespace(id=user_id, tenant_id=tenant_id, **changes)
 
 
 class FakeInvitations:
@@ -48,18 +54,26 @@ def test_service_reuses_invitation_with_tenant_and_role():
         users = FakeUsers()
         invitations = FakeInvitations()
         service = UserManagementService(users, invitations)
-        result = await service.invite(TENANT_A, "  PESSOA@EMPRESA.COM ", "financeiro")
+        result = await service.invite(TENANT_A, "  PESSOA@EMPRESA.COM ", "user")
         assert result.email == "pessoa@empresa.com"
-        assert invitations.calls == [(TENANT_A, "pessoa@empresa.com", "financeiro")]
+        assert invitations.calls == [(TENANT_A, "pessoa@empresa.com", "colaborador")]
+        await service.update(TENANT_A, uuid4(), {"role": "user"})
+        assert users.last_changes == {"role": "colaborador"}
         try:
             await service.invite(TENANT_A, "x@empresa.com", "super_admin")
         except InvalidManagedRole:
             pass
         else:
             raise AssertionError("admin atribuiu super_admin")
+        try:
+            await service.invite(TENANT_A, "financeiro@empresa.com", "financeiro")
+        except InvalidManagedRole:
+            pass
+        else:
+            raise AssertionError("admin atribuiu role fora do contrato admin/user")
         users.existing = object()
         try:
-            await service.invite(TENANT_A, "pessoa@empresa.com", "colaborador")
+            await service.invite(TENANT_A, "pessoa@empresa.com", "user")
         except UserAlreadyExists:
             pass
         else:
@@ -129,10 +143,10 @@ def test_http_uses_authenticated_tenant_and_admin_rbac():
         app.dependency_overrides[get_current_user] = admin
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             created = await client.post("/users", json={
-                "email": "new@empresa.com", "role": "colaborador"
+                "email": "new@empresa.com", "role": "user"
             })
             malicious = await client.post("/users", json={
-                "email": "other@empresa.com", "role": "colaborador",
+                "email": "other@empresa.com", "role": "user",
                 "tenant_id": str(TENANT_B),
             })
             invalid_role = await client.post("/users", json={
@@ -140,6 +154,7 @@ def test_http_uses_authenticated_tenant_and_admin_rbac():
             })
         assert created.status_code == 201
         assert invitations.calls[0][0] == TENANT_A
+        assert invitations.calls[0][2] == "colaborador"
         assert malicious.status_code == 422
         assert invalid_role.status_code == 422
     asyncio.run(scenario())

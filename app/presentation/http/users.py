@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.invitations import InvitationConflict, InvitationService
@@ -26,15 +26,15 @@ Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True,
                                          min_length=3, max_length=320,
                                          pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-ManagedRole = Literal["admin", "financeiro", "colaborador"]
+ManagedRole = Literal["admin", "user"]
 
 
 class UserInviteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
-        "email": "pessoa@empresa.com", "role": "colaborador",
+        "email": "pessoa@empresa.com", "role": "user",
     }]})
     email: Email
-    role: ManagedRole = "colaborador"
+    role: ManagedRole = "user"
 
 
 class UserInviteResponse(BaseModel):
@@ -64,6 +64,12 @@ class UserResponse(BaseModel):
     tenant_id: UUID
     role: str
     is_active: bool
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def public_role(cls, value):
+        raw = value.value if hasattr(value, "value") else str(value)
+        return "admin" if raw == "admin" else "user"
 
 
 class AcceptedRowResponse(BaseModel):
@@ -198,4 +204,3 @@ async def import_users(
         return await service.import_csv(tenant_id(user), content)
     except (InvalidCSVHeader, EmptyCSVError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
-

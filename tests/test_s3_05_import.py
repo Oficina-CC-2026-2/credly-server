@@ -68,8 +68,8 @@ def test_import_csv_all_valid():
         csv_data = (
             "nome,email,role\n"
             "Ana Silva,ana@empresa.com,admin\n"
-            "Carlos Lima,carlos@empresa.com,financeiro\n"
-            "Beatriz Souza,beatriz@empresa.com,colaborador\n"
+            "Carlos Lima,carlos@empresa.com,user\n"
+            "Beatriz Souza,beatriz@empresa.com,user\n"
         )
 
         report = await service.import_csv(TENANT_A, csv_data)
@@ -88,17 +88,17 @@ def test_import_csv_all_valid():
         assert report.accepted[0].invitation_id is not None
 
         assert report.accepted[1].name == "Carlos Lima"
-        assert report.accepted[1].role == "financeiro"
+        assert report.accepted[1].role == "user"
         assert report.accepted[1].line == 3
 
         assert report.accepted[2].name == "Beatriz Souza"
-        assert report.accepted[2].role == "colaborador"
+        assert report.accepted[2].role == "user"
         assert report.accepted[2].line == 4
 
         # Convites emitidos no tenant correto
         assert len(invitations.calls) == 3
         assert invitations.calls[0] == (TENANT_A, "ana@empresa.com", "admin")
-        assert invitations.calls[1] == (TENANT_A, "carlos@empresa.com", "financeiro")
+        assert invitations.calls[1] == (TENANT_A, "carlos@empresa.com", "colaborador")
         assert invitations.calls[2] == (TENANT_A, "beatriz@empresa.com", "colaborador")
         assert invitations.names == ["Ana Silva", "Carlos Lima", "Beatriz Souza"]
 
@@ -114,8 +114,8 @@ def test_import_csv_semicolon_delimiter_and_bom_and_header_aliases():
         # UTF-8 com BOM e delimitador ponto e vírgula
         csv_bytes = (
             "\ufeffNome;E-mail;Cargo\n"
-            "João Pereira;joao@empresa.com;financeiro\n"
-            "Mariana Dias;mariana@empresa.com;\n"  # cargo vazio -> default colaborador
+            "João Pereira;joao@empresa.com;user\n"
+            "Mariana Dias;mariana@empresa.com;\n"  # cargo vazio -> default user
         ).encode("utf-8")
 
         report = await service.import_csv(TENANT_A, csv_bytes)
@@ -124,9 +124,9 @@ def test_import_csv_semicolon_delimiter_and_bom_and_header_aliases():
         assert report.accepted_count == 2
         assert report.rejected_count == 0
         assert report.accepted[0].email == "joao@empresa.com"
-        assert report.accepted[0].role == "financeiro"
+        assert report.accepted[0].role == "user"
         assert report.accepted[1].email == "mariana@empresa.com"
-        assert report.accepted[1].role == "colaborador"
+        assert report.accepted[1].role == "user"
 
     asyncio.run(scenario())
 
@@ -139,13 +139,13 @@ def test_import_csv_syntax_and_semantic_rejections():
 
         csv_data = (
             "name,email,role\n"
-            "Valido Um,valido1@empresa.com,colaborador\n"
-            ",semnome@empresa.com,colaborador\n"
-            "Email Ruim,email-invalido,colaborador\n"
+            "Valido Um,valido1@empresa.com,user\n"
+            ",semnome@empresa.com,user\n"
+            "Email Ruim,email-invalido,user\n"
             "Role Ruim,roledoida@empresa.com,diretor\n"
             ",email_e_role_ruim,super_admin\n"
             "Duplicado Arquivo,valido1@empresa.com,financeiro\n"
-            "Ja Existe No Banco,existente@empresa.com,colaborador\n"
+            "Ja Existe No Banco,existente@empresa.com,user\n"
         )
 
         report = await service.import_csv(TENANT_A, csv_data)

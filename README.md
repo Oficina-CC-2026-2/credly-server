@@ -524,5 +524,14 @@ desconhecida aparece como "Categoria". Política de outro tenant retorna `404`.
 `GET /tenants/me` e `PATCH /tenants/me` (somente Admin do tenant) leem e editam
 a empresa do usuário autenticado; o `tenant_id` vem só do token. O Admin altera
 apenas `name` (espaços nas pontas são removidos e nome vazio é rejeitado);
-enviar `cnpj`, `plan`, `status` ou qualquer outro campo retorna `422`. A
-alteração de CNPJ e plano pelo Super Admin pertence à S3-01.
+enviar `cnpj`, `plan`, `status` ou qualquer outro campo retorna `422`. O Super
+Admin usa `PATCH /tenants/{tenant_id}` para alterar nome, CNPJ ou plano; o CNPJ
+é novamente validado e duplicidade retorna `409`.
+
+## Gestão de usuários — S3-04
+
+O Admin lista, convida, edita e desativa usuários apenas no tenant indicado
+pelo JWT. O contrato público aceita somente as roles `admin` e `user`;
+`user` é persistida como `colaborador` para manter compatibilidade com o RBAC e
+os dados existentes. `super_admin`, `financeiro` e qualquer `tenant_id` enviado
+pelo cliente são rejeitados.

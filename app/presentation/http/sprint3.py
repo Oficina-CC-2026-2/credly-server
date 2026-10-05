@@ -2,7 +2,14 @@ from collections.abc import AsyncGenerator
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +41,27 @@ class TenantPatch(BaseModel):
     model_config = ConfigDict(extra='forbid')
     # S3-03: strip antes de validar, para rejeitar nome só com espaços.
     name: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=200)]
+class TenantAdminPatch(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=200)] | None = None
+    cnpj: str | None = None
+    plan: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=50)] | None = None
+
+    @field_validator('cnpj')
+    @classmethod
+    def validate_cnpj(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = normalize_cnpj(value)
+        if not is_valid_cnpj(normalized):
+            raise ValueError('CNPJ inválido')
+        return normalized
+
+    @model_validator(mode='after')
+    def require_change(self):
+        if self.name is None and self.cnpj is None and self.plan is None:
+            raise ValueError('Informe ao menos um campo para atualização')
+        return self
 class StatusPatch(BaseModel): status: Literal['active','suspended']
 class CategoryWrite(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -132,6 +160,41 @@ async def change_status(tenant_id:UUID,body:StatusPatch,user:User,db:Session):
         t.status='ativo' if body.status=='active' else 'suspenso'; await db.commit(); await db.refresh(t)
     finally: super_admin_context.reset(tok)
     return tenant_out(t)
+
+@tenants.patch('/{tenant_id}',response_model=TenantOut)
+async def update_tenant(
+    tenant_id: UUID, body: TenantAdminPatch, user: User, db: Session
+):
+    if user.role != 'super_admin':
+        raise HTTPException(403, 'Apenas super admin')
+    tok = super_admin_context.set(True)
+    try:
+        tenant = await db.scalar(
+            select(Tenant).where(Tenant.id == tenant_id)
+            .execution_options(credly_rls_bypass=True)
+        )
+        if tenant is None:
+            raise HTTPException(404, 'Tenant não encontrado')
+        if body.cnpj is not None and body.cnpj != tenant.cnpj:
+            duplicate = await db.scalar(
+                select(Tenant.id).where(
+                    Tenant.cnpj == body.cnpj,
+                    Tenant.id != tenant_id,
+                ).execution_options(credly_rls_bypass=True)
+            )
+            if duplicate is not None:
+                raise HTTPException(409, 'CNPJ já cadastrado')
+        for field, value in body.model_dump(exclude_none=True).items():
+            setattr(tenant, field, value)
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            raise HTTPException(409, 'CNPJ já cadastrado') from exc
+        await db.refresh(tenant)
+        return tenant_out(tenant)
+    finally:
+        super_admin_context.reset(tok)
 
 categories=APIRouter(prefix='/categories',tags=['Categorias'])
 CatAdmin = Admin
