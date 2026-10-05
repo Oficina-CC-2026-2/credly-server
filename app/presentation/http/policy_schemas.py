@@ -90,3 +90,26 @@ class RuleResponse(BaseModel):
     tipo: PolicyRuleType
     valor: Decimal | None
     unidade: str
+
+
+class SimulationRequest(BaseModel):
+    """Despesa hipotética do simulador (S3-15); contrato do credly-web."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category_id: UUID
+    amount: Money
+    expense_date: date
+    has_receipt: bool = False
+    description: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=500)
+    ] | None = None
+
+
+class SimulationResponse(BaseModel):
+    status: Literal["conforme", "alerta", "violacao"]
+    reasons: list[str]
+    warnings: list[str] = []
+    violations: list[str] = []
+    applied_rules: list[dict] = []
+    persisted: Literal[False] = False

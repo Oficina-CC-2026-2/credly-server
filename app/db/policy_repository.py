@@ -8,7 +8,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
-from app.db.postgres.models import PolicyRule, PolicyRuleType, ReimbursementPolicy
+from app.db.postgres.models import (
+    ExpenseCategory,
+    PolicyRule,
+    PolicyRuleType,
+    ReimbursementPolicy,
+)
 
 
 class PolicyRepository:
@@ -65,6 +70,16 @@ class PolicyRepository:
         if policy is None:
             raise self._not_found()
         return policy
+
+    async def get_category_name(
+        self, category_id: UUID, tenant_id: UUID
+    ) -> str | None:
+        return await self.session.scalar(
+            select(ExpenseCategory.name).where(
+                ExpenseCategory.id == category_id,
+                ExpenseCategory.tenant_id == tenant_id,
+            )
+        )
 
     async def get_effective_policy(
         self, tenant_id: UUID, expense_date: date

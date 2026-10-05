@@ -12,9 +12,22 @@ from app.modules.policies.engine import (
 )
 
 
+def policy_input_from(persisted: Any) -> PolicyInput:
+    """Converte a política persistida no formato do motor (S3-12 e S3-15)."""
+    return PolicyInput(tuple(
+        RuleInput(
+            category_id=rule.category_id,
+            tipo=RuleType(rule.tipo.value),
+            valor=rule.valor,
+        )
+        for rule in persisted.rules
+    ))
+
+
 class VersionedPolicyRepository(Protocol):
     async def update_policy(self, policy_id: UUID, tenant_id: UUID, values: dict[str, Any]): ...
     async def get_effective_policy(self, tenant_id: UUID, expense_date: date): ...
+    async def get_policy(self, policy_id: UUID, tenant_id: UUID): ...
     async def get_rule(self, policy_id: UUID, rule_id: UUID, tenant_id: UUID): ...
     async def create_rule(self, policy_id: UUID, tenant_id: UUID, values: dict[str, Any]): ...
     async def update_rule(
@@ -234,12 +247,15 @@ class PolicyVersionService:
         trip_expenses: tuple[ExpenseInput, ...] | list[ExpenseInput],
     ):
         persisted = await self.policy_for_expense_date(tenant_id, expense.expense_date)
-        policy = PolicyInput(tuple(
-            RuleInput(
-                category_id=rule.category_id,
-                tipo=RuleType(rule.tipo.value),
-                valor=rule.valor,
-            )
-            for rule in persisted.rules
-        ))
-        return evaluate(expense, trip_expenses, policy)
+        return evaluate(expense, trip_expenses, policy_input_from(persisted))
+
+    async def simulate(
+        self,
+        policy_id: UUID,
+        tenant_id: UUID,
+        expense: ExpenseInput,
+        trip_expenses: tuple[ExpenseInput, ...] | list[ExpenseInput] = (),
+    ):
+        """S3-15: avalia uma despesa hipotética sem gravar nem auditar nada."""
+        persisted = await self.repository.get_policy(policy_id, tenant_id)
+        return evaluate(expense, trip_expenses, policy_input_from(persisted))

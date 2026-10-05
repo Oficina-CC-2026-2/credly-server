@@ -1,6 +1,5 @@
 from collections.abc import AsyncGenerator
 from datetime import date
-from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
@@ -15,10 +14,9 @@ from app.db.mongo.collections import (
 from app.db.policy_repository import PolicyRepository
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
+from app.modules.policies.engine import ExpenseInput
 from app.modules.policies.service import PolicyVersionService
 from app.presentation.http.dependencies import get_current_user
-from app.modules.policies.engine import ExpenseInput, PolicyInput, RuleInput, RuleType, evaluate
-from pydantic import BaseModel, Field
 from app.presentation.http.policy_schemas import (
     PolicyCreate,
     PolicyResponse,
@@ -26,6 +24,8 @@ from app.presentation.http.policy_schemas import (
     RuleCreate,
     RuleResponse,
     RuleUpdate,
+    SimulationRequest,
+    SimulationResponse,
 )
 
 
@@ -113,30 +113,31 @@ async def get_effective_policy(
     return await service.policy_for_expense_date(tenant_id_from(user), expense_date)
 
 
-class SimulationRequest(BaseModel):
-    category_id: UUID
-    amount: Decimal = Field(gt=0, decimal_places=2)
-    expense_date: date
-    description: str | None = None
-    has_receipt: bool = False
-
-class SimulationResponse(BaseModel):
-    status: str
-    reasons: list[str]
-    warnings: list[str] = []
-    violations: list[str] = []
-    applied_rules: list[dict] = []
-
 @router.post("/{policy_id}/simulate", response_model=SimulationResponse)
-async def simulate_policy(policy_id: UUID, body: SimulationRequest, user: Admin, repository: Repository):
-    policy = await repository.get_policy(policy_id, tenant_id_from(user))
-    result = evaluate(
-        ExpenseInput(category_id=body.category_id, category_name=body.description or "Categoria", amount=body.amount, expense_date=body.expense_date, has_receipt=body.has_receipt),
-        [],
-        PolicyInput(tuple(RuleInput(category_id=r.category_id, tipo=RuleType(r.tipo.value), valor=r.valor) for r in policy.rules)),
+async def simulate_policy(
+    policy_id: UUID,
+    body: SimulationRequest,
+    user: Admin,
+    repository: Repository,
+    service: VersionService,
+):
+    tenant_id = tenant_id_from(user)
+    category_name = await repository.get_category_name(body.category_id, tenant_id)
+    expense = ExpenseInput(
+        category_id=body.category_id,
+        category_name=category_name or "Categoria",
+        amount=body.amount,
+        expense_date=body.expense_date,
+        has_receipt=body.has_receipt,
     )
+    result = await service.simulate(policy_id, tenant_id, expense)
     reasons = list(result.reasons)
-    return SimulationResponse(status=result.status.value, reasons=reasons, warnings=reasons if result.status.value == "alerta" else [], violations=reasons if result.status.value == "violacao" else [])
+    return SimulationResponse(
+        status=result.status.value,
+        reasons=reasons,
+        warnings=reasons if result.status.value == "alerta" else [],
+        violations=reasons if result.status.value == "violacao" else [],
+    )
 
 
 @router.get("/{policy_id}", response_model=PolicyResponse)
