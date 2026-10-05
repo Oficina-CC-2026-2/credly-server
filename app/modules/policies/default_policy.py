@@ -7,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.postgres.models import PolicyRule, PolicyRuleType, ReimbursementPolicy
+from app.db.postgres.models import ExpenseCategory, PolicyRule, PolicyRuleType, ReimbursementPolicy
 
 STANDARD_CATEGORIES: tuple[str, ...] = (
     "Hospedagem",
@@ -51,6 +51,17 @@ async def seed_default_policy(
     A operação é idempotente: caso o tenant já possua uma política ativa cadastrada,
     a mesma é retornada sem duplicar registros ou violar a constraint única.
     """
+    resolved_category_ids = dict(category_ids or {})
+    for category_name in STANDARD_CATEGORIES:
+        if category_name in resolved_category_ids:
+            continue
+        category_id = get_default_category_id(tenant_id, category_name)
+        category = await session.get(ExpenseCategory, category_id)
+        if category is None:
+            session.add(ExpenseCategory(id=category_id, tenant_id=tenant_id, name=category_name, active=True))
+        resolved_category_ids[category_name] = category_id
+    await session.flush()
+
     existing = await session.scalar(
         select(ReimbursementPolicy).where(
             ReimbursementPolicy.tenant_id == tenant_id,
@@ -74,10 +85,7 @@ async def seed_default_policy(
     await session.flush()
 
     for cat_name, rule_type, value in DEFAULT_RULES_SPEC:
-        if category_ids and cat_name in category_ids:
-            cat_id = category_ids[cat_name]
-        else:
-            cat_id = get_default_category_id(tenant_id, cat_name)
+        cat_id = resolved_category_ids[cat_name]
 
         rule = PolicyRule(
             policy_id=policy.id,

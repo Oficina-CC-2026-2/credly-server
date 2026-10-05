@@ -19,6 +19,7 @@ from app.presentation.http.policies import router as policies_router
 from app.presentation.http.invites import router as invites_router
 from app.presentation.http.users import router as users_router
 from app.presentation.http.routes import create_system_router
+from app.presentation.http.sprint3 import tenants, categories, onboarding
 
 
 def build_login(settings: Settings, sessions: async_sessionmaker | None,
@@ -111,6 +112,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(policies_router)
     application.include_router(invites_router)
     application.include_router(users_router)
+    application.include_router(tenants)
+    application.include_router(categories)
+    application.include_router(onboarding)
     return application
 
 

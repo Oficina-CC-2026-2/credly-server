@@ -5,6 +5,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.application.tokens import AuthenticateToken, TokenError
 from app.domain.auth import AuthenticatedUser
+from app.db.postgres.models import Tenant
 
 bearer_scheme = HTTPBearer(
     auto_error=False,
@@ -13,7 +14,7 @@ bearer_scheme = HTTPBearer(
 )
 
 
-def get_current_user(
+async def get_current_user(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> AuthenticatedUser:
@@ -24,6 +25,17 @@ def get_current_user(
     if authenticate is None:
         raise HTTPException(503, "Autenticação indisponível")
     try:
-        return authenticate.execute(credentials.credentials)
+        user = authenticate.execute(credentials.credentials)
     except TokenError:
         raise HTTPException(401, "Token inválido ou expirado", headers={"WWW-Authenticate": "Bearer"}) from None
+    if user.tenant_id is not None and request.app.state.sessions is not None:
+        from app.core.middleware.tenant_context import tenant_context
+        context = tenant_context.set(str(user.tenant_id))
+        try:
+            async with request.app.state.sessions() as session:
+                tenant = await session.get(Tenant, user.tenant_id)
+        finally:
+            tenant_context.reset(context)
+        if tenant is None or tenant.status == "suspenso":
+            raise HTTPException(403, "Tenant suspenso")
+    return user

@@ -18,9 +18,9 @@ class SqlAlchemyUserRepository:
     ) -> AuthUser | None:
         try:
             async with self.sessions() as session:
-                query = select(User).where(func.lower(func.trim(User.email)) == email)
+                query = select(User).outerjoin(Tenant).where(func.lower(func.trim(User.email)) == email, (User.tenant_id.is_(None)) | (Tenant.status != 'suspenso'))
                 if tenant_cnpj is not None:
-                    query = query.join(Tenant).where(Tenant.cnpj == tenant_cnpj)
+                    query = query.where(Tenant.cnpj == tenant_cnpj)
 
                 users = (await session.scalars(query.limit(2))).all()
                 if len(users) != 1:

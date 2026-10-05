@@ -64,6 +64,8 @@ class Tenant(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    onboarding_progress: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
     # Relacionamentos
     users: Mapped[List["User"]] = relationship(
@@ -77,7 +79,7 @@ class Tenant(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("status IN ('pendente', 'ativo')", name="chk_tenant_status"),
+        CheckConstraint("status IN ('pendente', 'ativo', 'suspenso')", name="chk_tenant_status"),
     )
 
 
@@ -170,6 +172,15 @@ class User(Base):
     subordinates: Mapped[List["User"]] = relationship(
         "User", back_populates="manager"
     )
+
+
+class ExpenseCategory(Base):
+    __tablename__ = "expense_category"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_expense_category_tenant_name"), Index("ix_expense_category_tenant_id", "tenant_id", "id"),)
 
 
 class ReimbursementPolicy(Base):
