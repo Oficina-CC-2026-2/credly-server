@@ -16,6 +16,7 @@ from app.db.mongo.collections import (
 from app.db.policy_repository import PolicyRepository
 from app.db.postgres.models import (
     Base,
+    ExpenseCategory,
     PolicyRule,
     PolicyRuleType,
     ReimbursementPolicy,
@@ -309,6 +310,11 @@ def test_rule_mutations_generate_audit_logs():
                 ativa=False,
             )
             session.add(policy)
+            category = ExpenseCategory(
+                tenant_id=tenant.id,
+                name="Categoria auditada",
+            )
+            session.add(category)
             await session.commit()
             service = PolicyVersionService(PolicyRepository(session), audit)
             rule = await service.create_rule(
@@ -316,7 +322,7 @@ def test_rule_mutations_generate_audit_logs():
                 tenant.id,
                 ADMIN_USER_ID,
                 {
-                    "category_id": uuid4(),
+                    "category_id": category.id,
                     "tipo": PolicyRuleType.limite_por_despesa,
                     "valor": Decimal("100.00"),
                     "unidade": "BRL",

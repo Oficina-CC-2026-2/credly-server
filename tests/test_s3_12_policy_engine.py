@@ -67,14 +67,14 @@ def test_daily_limit_sums_only_same_category_and_date():
     assert "total diário de R$ 110,00" in result.reasons[0]
 
 
-def test_trip_limit_sums_other_expenses_from_same_category():
+def test_trip_limit_sums_all_other_expenses_from_the_trip():
     result = evaluate(
         expense("100.00"),
         [expense("250.00"), expense("500.00", category=OTHER_CATEGORY)],
         policy(rule(RuleType.teto_por_viagem, "300.00")),
     )
     assert result.status == EvaluationStatus.alerta
-    assert "total da viagem de R$ 350,00" in result.reasons[0]
+    assert "total da viagem de R$ 850,00" in result.reasons[0]
 
 
 def test_receipt_is_required_only_above_threshold():

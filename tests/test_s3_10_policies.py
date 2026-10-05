@@ -9,10 +9,14 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from app.domain.auth import AuthenticatedUser
+from app.db.mongo.collections import InMemoryPolicyAuditCollection
 from app.db.postgres.models import PolicyRuleType, ReimbursementPolicy
 from app.main import create_app
 from app.presentation.http.dependencies import get_current_user
-from app.presentation.http.policies import get_policy_repository
+from app.presentation.http.policies import (
+    get_policy_audit_collection_dep,
+    get_policy_repository,
+)
 from app.presentation.http.policy_schemas import RuleCreate
 
 
@@ -101,6 +105,9 @@ async def client_for(repository, *, role="admin", tenant_id=TENANT_A):
     app = create_app()
     app.dependency_overrides[get_current_user] = user(role, tenant_id)
     app.dependency_overrides[get_policy_repository] = repository_override
+    app.dependency_overrides[get_policy_audit_collection_dep] = (
+        InMemoryPolicyAuditCollection
+    )
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 

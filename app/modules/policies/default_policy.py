@@ -39,6 +39,30 @@ def get_default_category_id(tenant_id: UUID, category_name: str) -> UUID:
     return uuid.uuid5(tenant_id, category_name)
 
 
+async def seed_default_categories(
+    session: AsyncSession,
+    tenant_id: UUID,
+    category_ids: dict[str, UUID] | None = None,
+) -> dict[str, UUID]:
+    """Persist the five standard tenant categories without creating duplicates."""
+    resolved = dict(category_ids or {})
+    for category_name in STANDARD_CATEGORIES:
+        if category_name in resolved:
+            continue
+        category_id = get_default_category_id(tenant_id, category_name)
+        category = await session.get(ExpenseCategory, category_id)
+        if category is None:
+            session.add(ExpenseCategory(
+                id=category_id,
+                tenant_id=tenant_id,
+                name=category_name,
+                active=True,
+            ))
+        resolved[category_name] = category_id
+    await session.flush()
+    return resolved
+
+
 async def seed_default_policy(
     session: AsyncSession,
     tenant_id: UUID,
@@ -51,16 +75,9 @@ async def seed_default_policy(
     A operação é idempotente: caso o tenant já possua uma política ativa cadastrada,
     a mesma é retornada sem duplicar registros ou violar a constraint única.
     """
-    resolved_category_ids = dict(category_ids or {})
-    for category_name in STANDARD_CATEGORIES:
-        if category_name in resolved_category_ids:
-            continue
-        category_id = get_default_category_id(tenant_id, category_name)
-        category = await session.get(ExpenseCategory, category_id)
-        if category is None:
-            session.add(ExpenseCategory(id=category_id, tenant_id=tenant_id, name=category_name, active=True))
-        resolved_category_ids[category_name] = category_id
-    await session.flush()
+    resolved_category_ids = await seed_default_categories(
+        session, tenant_id, category_ids
+    )
 
     existing = await session.scalar(
         select(ReimbursementPolicy).where(

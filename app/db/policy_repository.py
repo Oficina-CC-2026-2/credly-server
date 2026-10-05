@@ -269,6 +269,11 @@ class PolicyRepository:
     ) -> PolicyRule:
         policy = await self._locked_policy(policy_id, tenant_id)
         values = self._normalize_rule(values)
+        if await self.get_category_name(values["category_id"], tenant_id) is None:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "Categoria não pertence ao tenant",
+            )
         if policy.ativa:
             new_policy, _ = await self._clone_active_policy(policy, {})
             rule = PolicyRule(policy_id=new_policy.id, **values)
@@ -293,6 +298,14 @@ class PolicyRepository:
         if old_rule is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Regra não encontrada")
         values = self._normalize_rule(values, old_rule)
+        if (
+            "category_id" in values
+            and await self.get_category_name(values["category_id"], tenant_id) is None
+        ):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "Categoria não pertence ao tenant",
+            )
         if policy.ativa:
             _, rule_map = await self._clone_active_policy(policy, {})
             target = rule_map[old_rule.id]

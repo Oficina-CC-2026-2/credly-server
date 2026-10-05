@@ -492,16 +492,16 @@ Os valores são positivos, em BRL e têm no máximo duas casas decimais. O banco
 garante, por índice único parcial, que cada tenant tenha no máximo uma política
 ativa.
 
-A persistência adicionada é o mock funcional da S3-09. `category_id` permanece
-como UUID sem foreign key até a integração da tabela oficial de categorias.
+A S3-09 persiste políticas e regras no PostgreSQL. Cada regra referencia uma
+categoria real do mesmo cadastro usado pelo tenant, protegida por chave
+estrangeira; não há catálogo simulado no backend.
 
 ### Engine e versionamento de políticas — S3-11 a S3-13
 
-O mock da S3-11 adiciona regras de `comprovante_obrigatorio` e
-`categoria_nao_reembolsavel`. O mock da S3-12 fornece a função pura
+A S3-11 adiciona regras de `comprovante_obrigatorio` e
+`categoria_nao_reembolsavel`. A S3-12 fornece a função pura
 `evaluate(expense, trip_expenses, policy)` em `app/modules/policies/engine.py` e
-os campos persistentes `policy_status` e `policy_reasons` na tabela temporária
-`expense`.
+os campos persistentes `policy_status` e `policy_reasons` na tabela `expense`.
 
 Ao editar uma política ativa ou suas regras, a API preserva a versão anterior,
 cria uma nova versão ativa e copia seu conjunto de regras. A versão aplicável a

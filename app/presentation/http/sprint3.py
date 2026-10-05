@@ -1,15 +1,32 @@
 from collections.abc import AsyncGenerator
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.middleware.tenant_context import super_admin_context, tenant_context
-from app.db.postgres.models import ExpenseCategory, Tenant
+from app.db.postgres.models import ExpenseCategory, PolicyRule, ReimbursementPolicy, Tenant
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
 from app.presentation.http.dependencies import get_current_user
+from app.domain.cnpj import is_valid_cnpj, normalize_cnpj
+from app.modules.policies.default_policy import seed_default_categories
+
+class TenantCreate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=200)]
+    cnpj: str
+    plan: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=50)] = 'free'
+
+    @field_validator('cnpj')
+    @classmethod
+    def validate_cnpj(cls, value: str) -> str:
+        normalized = normalize_cnpj(value)
+        if not is_valid_cnpj(normalized):
+            raise ValueError('CNPJ inválido')
+        return normalized
 
 class TenantOut(BaseModel):
     id: UUID; name: str; cnpj: str; plan: str; status: Literal['active','suspended','pending']
@@ -18,8 +35,13 @@ class TenantPatch(BaseModel):
     # S3-03: strip antes de validar, para rejeitar nome só com espaços.
     name: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=200)]
 class StatusPatch(BaseModel): status: Literal['active','suspended']
-class CategoryWrite(BaseModel): name: str = Field(min_length=1,max_length=100)
-class CategoryPatch(BaseModel): name: str | None=None; active: bool | None=None
+class CategoryWrite(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=100)]
+class CategoryPatch(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=100)] | None=None
+    active: bool | None=None
 class CategoryOut(BaseModel): id: UUID; name: str; active: bool
 class Progress(BaseModel):
     currentStep: Literal['empresa','categorias','politica','usuarios']; currentStepIndex: int=Field(ge=0,le=3); completedSteps: list[str]; status: Literal['in_progress','skipped','completed']; persistence: Literal['api']='api'
@@ -55,6 +77,41 @@ async def patch_me(body: TenantPatch,user:Admin,db:Session):
         t.name=body.name; await db.commit(); await db.refresh(t)
     finally: tenant_context.reset(token)
     return tenant_out(t)
+@tenants.post('',response_model=TenantOut,status_code=status.HTTP_201_CREATED)
+async def create_tenant(body: TenantCreate, user: User, db: Session):
+    if user.role != 'super_admin':
+        raise HTTPException(status.HTTP_403_FORBIDDEN, 'Apenas super admin')
+    # Generate the id before the connection checkout so PostgreSQL RLS receives
+    # the new tenant context when the standard categories are inserted.
+    tenant = Tenant(
+        id=uuid4(),
+        name=body.name,
+        cnpj=body.cnpj,
+        plan=body.plan,
+        status='pendente',
+    )
+    super_token = super_admin_context.set(True)
+    tenant_token = tenant_context.set(str(tenant.id))
+    try:
+        duplicate = await db.scalar(
+            select(Tenant.id).where(Tenant.cnpj == body.cnpj)
+            .execution_options(credly_rls_bypass=True)
+        )
+        if duplicate is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, 'CNPJ já cadastrado')
+        db.add(tenant)
+        await db.flush()
+        await seed_default_categories(db, tenant.id)
+        await db.commit()
+        await db.refresh(tenant)
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, 'CNPJ já cadastrado') from exc
+    finally:
+        tenant_context.reset(tenant_token)
+        super_admin_context.reset(super_token)
+    return tenant_out(tenant)
+
 @tenants.get('',response_model=list[TenantOut])
 async def list_tenants(user:User,db:Session,search:str|None=Query(None)):
     if user.role!='super_admin': raise HTTPException(403,'Apenas super admin')
@@ -82,18 +139,36 @@ CatAdmin = Admin
 async def list_cat(user:CatAdmin,db:Session): return list((await db.scalars(select(ExpenseCategory).where(ExpenseCategory.tenant_id==user.tenant_id).order_by(ExpenseCategory.name))).all())
 @categories.post('',response_model=CategoryOut,status_code=201)
 async def create_cat(body:CategoryWrite,user:CatAdmin,db:Session):
-    item=ExpenseCategory(tenant_id=user.tenant_id,name=body.name.strip()); db.add(item); await db.commit(); await db.refresh(item); return item
+    item=ExpenseCategory(tenant_id=user.tenant_id,name=body.name); db.add(item)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(409,'Categoria já cadastrada') from exc
+    await db.refresh(item); return item
 @categories.patch('/{category_id}',response_model=CategoryOut)
 async def patch_cat(category_id:UUID,body:CategoryPatch,user:CatAdmin,db:Session):
     item=await db.scalar(select(ExpenseCategory).where(ExpenseCategory.id==category_id,ExpenseCategory.tenant_id==user.tenant_id))
     if not item: raise HTTPException(404,'Categoria não encontrada')
-    if body.name is not None: item.name=body.name.strip()
+    if body.name is not None: item.name=body.name
     if body.active is not None: item.active=body.active
-    await db.commit(); await db.refresh(item); return item
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback(); raise HTTPException(409,'Categoria já cadastrada') from exc
+    await db.refresh(item); return item
 @categories.delete('/{category_id}',status_code=204)
 async def delete_cat(category_id:UUID,user:CatAdmin,db:Session):
     item=await db.scalar(select(ExpenseCategory).where(ExpenseCategory.id==category_id,ExpenseCategory.tenant_id==user.tenant_id))
     if not item: raise HTTPException(404,'Categoria não encontrada')
+    in_use = await db.scalar(
+        select(PolicyRule.id).join(ReimbursementPolicy).where(
+            PolicyRule.category_id == category_id,
+            ReimbursementPolicy.tenant_id == user.tenant_id,
+        ).limit(1)
+    )
+    if in_use is not None:
+        raise HTTPException(409,'Categoria em uso não pode ser excluída; desative-a')
     await db.delete(item); await db.commit(); return Response(status_code=204)
 
 onboarding=APIRouter(prefix='/onboarding',tags=['Onboarding'])

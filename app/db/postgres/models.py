@@ -64,6 +64,9 @@ class Tenant(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
     onboarding_progress: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
@@ -184,8 +187,6 @@ class ExpenseCategory(Base):
 
 
 class ReimbursementPolicy(Base):
-    """Temporary S3-09 persistence contract used by S3-10."""
-
     __tablename__ = "reimbursement_policy"
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -232,8 +233,11 @@ class PolicyRule(Base):
         ForeignKey("reimbursement_policy.id", ondelete="CASCADE"),
         nullable=False,
     )
-    # Temporary integration point until the canonical category table lands.
-    category_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("expense_category.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     tipo: Mapped[PolicyRuleType] = mapped_column(
         Enum(PolicyRuleType, name="policy_rule_type", native_enum=True), nullable=False
     )
@@ -256,8 +260,6 @@ class PolicyRule(Base):
 
 
 class Expense(Base):
-    """Minimal S3-12 persistence mock until the canonical expense story lands."""
-
     __tablename__ = "expense"
 
     id: Mapped[uuid.UUID] = mapped_column(

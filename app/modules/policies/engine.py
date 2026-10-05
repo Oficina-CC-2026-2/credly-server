@@ -1,4 +1,4 @@
-"""Pure reimbursement policy evaluation engine (S3-12 mock)."""
+"""Pure reimbursement policy evaluation engine."""
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -102,7 +102,7 @@ def evaluate(
                 )
         elif rule.tipo == RuleType.teto_por_viagem:
             trip_total = expense.amount + sum(
-                (e.amount for e in same_category), Decimal("0")
+                (e.amount for e in trip_expenses), Decimal("0")
             )
             if trip_total > rule.valor:
                 reasons.append(
