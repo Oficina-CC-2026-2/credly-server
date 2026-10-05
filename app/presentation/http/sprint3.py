@@ -2,7 +2,7 @@ from collections.abc import AsyncGenerator
 from typing import Annotated, Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.middleware.tenant_context import super_admin_context, tenant_context
@@ -15,7 +15,8 @@ class TenantOut(BaseModel):
     id: UUID; name: str; cnpj: str; plan: str; status: Literal['active','suspended','pending']
 class TenantPatch(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    name: str = Field(min_length=1,max_length=200)
+    # S3-03: strip antes de validar, para rejeitar nome só com espaços.
+    name: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=200)]
 class StatusPatch(BaseModel): status: Literal['active','suspended']
 class CategoryWrite(BaseModel): name: str = Field(min_length=1,max_length=100)
 class CategoryPatch(BaseModel): name: str | None=None; active: bool | None=None
@@ -49,7 +50,9 @@ async def me(user: Admin, db: Session):
 async def patch_me(body: TenantPatch,user:Admin,db:Session):
     token=tenant_context.set(str(user.tenant_id))
     try:
-        t=await db.get(Tenant,user.tenant_id); t.name=body.name.strip(); await db.commit(); await db.refresh(t)
+        t=await db.get(Tenant,user.tenant_id)
+        if not t: raise HTTPException(404,'Tenant não encontrado')
+        t.name=body.name; await db.commit(); await db.refresh(t)
     finally: tenant_context.reset(token)
     return tenant_out(t)
 @tenants.get('',response_model=list[TenantOut])

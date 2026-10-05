@@ -508,3 +508,21 @@ cria uma nova versão ativa e copia seu conjunto de regras. A versão aplicável
 uma despesa é consultada por `vigente_desde <= expense_date`; a rota de consulta
 é `GET /policies/effective?expense_date=AAAA-MM-DD`. Versões históricas são
 imutáveis.
+
+### Simulador de política — S3-15
+
+`POST /policies/{policy_id}/simulate` (somente Admin) avalia uma despesa
+hipotética contra a política informada e devolve `status`, `reasons`,
+`warnings`, `violations` e `persisted: false`. A rota usa a mesma conversão de
+política (`policy_input_from`) e o mesmo `evaluate` do serviço de avaliação da
+S3-12, por isso o resultado é idêntico. Nada é gravado nem auditado. O nome da
+categoria nos motivos vem de `/categories` do próprio tenant; categoria
+desconhecida aparece como "Categoria". Política de outro tenant retorna `404`.
+
+## Dados da empresa — S3-03
+
+`GET /tenants/me` e `PATCH /tenants/me` (somente Admin do tenant) leem e editam
+a empresa do usuário autenticado; o `tenant_id` vem só do token. O Admin altera
+apenas `name` (espaços nas pontas são removidos e nome vazio é rejeitado);
+enviar `cnpj`, `plan`, `status` ou qualquer outro campo retorna `422`. A
+alteração de CNPJ e plano pelo Super Admin pertence à S3-01.
