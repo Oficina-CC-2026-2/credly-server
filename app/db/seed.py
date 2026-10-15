@@ -11,6 +11,8 @@ from app.infrastructure.models import (
     PolicyRuleType,
     ReimbursementPolicy,
     Tenant,
+    Trip,
+    TripStatus,
     User,
     UserRole,
 )
@@ -62,6 +64,31 @@ async def upsert_policy_seed(
     session: AsyncSession, tenant_id: UUID, tenant_name: str | None = None
 ) -> ReimbursementPolicy:
     return await seed_default_policy(session, tenant_id, tenant_name=tenant_name)
+
+
+async def upsert_trip(
+    session: AsyncSession,
+    *,
+    trip_id: UUID,
+    tenant_id: UUID,
+    user_id: UUID,
+    origin_city: str,
+    start_date: date,
+    end_date: date | None,
+    status: TripStatus,
+) -> Trip:
+    trip = await session.get(Trip, trip_id)
+    if trip is None:
+        trip = Trip(id=trip_id, tenant_id=tenant_id, user_id=user_id)
+        session.add(trip)
+    trip.tenant_id = tenant_id
+    trip.user_id = user_id
+    trip.origin_city = origin_city
+    trip.start_date = start_date
+    trip.end_date = end_date
+    trip.status = status
+    await session.flush()
+    return trip
 
 
 async def seed():
@@ -118,6 +145,27 @@ async def seed():
 
         await upsert_policy_seed(session, tenant_a.id, tenant_a.name)
         await upsert_policy_seed(session, tenant_b.id, tenant_b.name)
+
+        await upsert_trip(
+            session,
+            trip_id=UUID("40000000-0000-0000-0000-000000000001"),
+            tenant_id=tenant_a.id,
+            user_id=UUID("00000000-0000-0000-0000-000000000103"),
+            origin_city="São Paulo",
+            start_date=date(2026, 10, 10),
+            end_date=None,
+            status=TripStatus.aberta,
+        )
+        await upsert_trip(
+            session,
+            trip_id=UUID("40000000-0000-0000-0000-000000000002"),
+            tenant_id=tenant_b.id,
+            user_id=UUID("00000000-0000-0000-0000-000000000203"),
+            origin_city="Belo Horizonte",
+            start_date=date(2026, 9, 15),
+            end_date=date(2026, 9, 18),
+            status=TripStatus.encerrada,
+        )
         await session.commit()
     
     await engine.dispose()

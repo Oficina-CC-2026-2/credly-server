@@ -51,6 +51,18 @@ class InvitationStatus(str, enum.Enum):
     revoked = "revoked"
 
 
+class TripStatus(str, enum.Enum):
+    aberta = "aberta"
+    encerrada = "encerrada"
+
+
+class ReceiptOcrStatus(str, enum.Enum):
+    pendente = "pendente"
+    processando = "processando"
+    concluido = "concluido"
+    falhou = "falhou"
+
+
 class Tenant(Base):
     __tablename__ = "tenant"
 
@@ -79,6 +91,9 @@ class Tenant(Base):
     )
     invitations: Mapped[List["Invitation"]] = relationship(
         "Invitation", back_populates="tenant", cascade="all, delete-orphan"
+    )
+    trips: Mapped[List["Trip"]] = relationship(
+        "Trip", back_populates="tenant", cascade="all, delete-orphan"
     )
 
     __table_args__ = (
@@ -175,6 +190,9 @@ class User(Base):
     subordinates: Mapped[List["User"]] = relationship(
         "User", back_populates="manager"
     )
+    trips: Mapped[List["Trip"]] = relationship(
+        "Trip", back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class ExpenseCategory(Base):
@@ -183,6 +201,7 @@ class ExpenseCategory(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    expenses: Mapped[List["Expense"]] = relationship("Expense", back_populates="category")
     __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_expense_category_tenant_name"), Index("ix_expense_category_tenant_id", "tenant_id", "id"),)
 
 
@@ -259,6 +278,47 @@ class PolicyRule(Base):
     )
 
 
+class Trip(Base):
+    __tablename__ = "trip"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("user.id", ondelete="RESTRICT"), nullable=False
+    )
+    origin_city: Mapped[str] = mapped_column(String(150), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    status: Mapped[TripStatus] = mapped_column(
+        Enum(TripStatus, name="trip_status", native_enum=True),
+        nullable=False,
+        default=TripStatus.aberta,
+        server_default=TripStatus.aberta.value,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    tenant: Mapped["Tenant"] = relationship("Tenant", back_populates="trips")
+    user: Mapped["User"] = relationship("User", back_populates="trips")
+    expenses: Mapped[List["Expense"]] = relationship(
+        "Expense", back_populates="trip", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "end_date IS NULL OR end_date >= start_date",
+            name="chk_trip_end_not_before_start",
+        ),
+        Index("ix_trip_tenant_user", "tenant_id", "user_id"),
+        Index("ix_trip_tenant_status", "tenant_id", "status"),
+    )
+
+
 class Expense(Base):
     __tablename__ = "expense"
 
@@ -268,13 +328,30 @@ class Expense(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
     )
-    trip_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    category_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    trip_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("trip.id", ondelete="CASCADE"), nullable=False
+    )
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("expense_category.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     expense_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="registrada", server_default="registrada"
+    )
     has_receipt: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     policy_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     policy_reasons: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
+
+    trip: Mapped["Trip"] = relationship("Trip", back_populates="expenses")
+    category: Mapped["ExpenseCategory"] = relationship(
+        "ExpenseCategory", back_populates="expenses"
+    )
+    receipt: Mapped[Optional["Receipt"]] = relationship(
+        "Receipt", back_populates="expense", cascade="all, delete-orphan", uselist=False
+    )
 
     __table_args__ = (
         CheckConstraint("amount > 0", name="chk_expense_amount_positive"),
@@ -284,6 +361,39 @@ class Expense(Base):
         ),
         Index("ix_expense_tenant_date", "tenant_id", "expense_date"),
         Index("ix_expense_tenant_trip", "tenant_id", "trip_id"),
+    )
+
+
+class Receipt(Base):
+    __tablename__ = "receipt"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    expense_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("expense.id", ondelete="CASCADE"), nullable=False
+    )
+    object_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    ocr_status: Mapped[ReceiptOcrStatus] = mapped_column(
+        Enum(ReceiptOcrStatus, name="receipt_ocr_status", native_enum=True),
+        nullable=False,
+        default=ReceiptOcrStatus.pendente,
+        server_default=ReceiptOcrStatus.pendente.value,
+    )
+    mongo_ref_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    expense: Mapped["Expense"] = relationship("Expense", back_populates="receipt")
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "expense_id", name="uq_receipt_tenant_expense"),
+        Index("ix_receipt_tenant_expense", "tenant_id", "expense_id"),
+        Index("ix_receipt_tenant_ocr_status", "tenant_id", "ocr_status"),
     )
 
 

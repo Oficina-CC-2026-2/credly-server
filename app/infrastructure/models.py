@@ -7,7 +7,11 @@ from app.db.postgres.models import (
     PolicyRule,
     PolicyRuleType,
     ReimbursementPolicy,
+    Receipt,
+    ReceiptOcrStatus,
     Tenant,
+    Trip,
+    TripStatus,
     User,
     UserRole,
 )
@@ -20,7 +24,11 @@ __all__ = [
     "PolicyRule",
     "PolicyRuleType",
     "ReimbursementPolicy",
+    "Receipt",
+    "ReceiptOcrStatus",
     "Tenant",
+    "Trip",
+    "TripStatus",
     "User",
     "UserRole",
 ]

@@ -380,6 +380,12 @@ Modelos atuais:
 - `Tenant`: UUID, nome, CNPJ único, plano e data de criação;
 - `User`: UUID, tenant, nome, e-mail, hash de senha, role, CPF, telefone,
   departamento, gestor, chave Pix, estado ativo e data de criação.
+- `Trip`: tenant, colaborador, cidade de origem, período e status
+  (`aberta` ou `encerrada`);
+- `Expense`: tenant, viagem, categoria, valor, data, status e resultado da
+  avaliação de política;
+- `Receipt`: tenant, despesa, chave privada do objeto, estado do OCR e
+  referência opcional ao documento bruto no MongoDB.
 
 Restrições relevantes:
 
@@ -388,6 +394,58 @@ Restrições relevantes:
 - demais papéis exigem `tenant_id`;
 - exclusão de tenant remove seus usuários;
 - exclusão de gestor preserva subordinados com `manager_id = NULL`.
+- toda viagem, despesa e nota possui `tenant_id` e índice composto iniciado
+  pelo tenant;
+- `trip`, `expense` e `receipt` usam RLS forçada para impedir acesso cruzado;
+- o banco guarda `object_key` da nota, nunca uma URL de leitura permanente;
+- uma viagem só pode terminar na mesma data ou depois de começar.
+
+### ERD — viagens e despesas
+
+```mermaid
+erDiagram
+    TENANT ||--o{ TRIP : possui
+    USER ||--o{ TRIP : abre
+    TRIP ||--o{ EXPENSE : contem
+    EXPENSE_CATEGORY ||--o{ EXPENSE : classifica
+    EXPENSE ||--o| RECEIPT : possui
+
+    TRIP {
+        uuid id PK
+        uuid tenant_id FK
+        uuid user_id FK
+        string origin_city
+        date start_date
+        date end_date
+        string status
+    }
+
+    EXPENSE {
+        uuid id PK
+        uuid tenant_id FK
+        uuid trip_id FK
+        uuid category_id FK
+        decimal amount
+        date expense_date
+        string status
+        string policy_status
+        json policy_reasons
+    }
+
+    RECEIPT {
+        uuid id PK
+        uuid tenant_id FK
+        uuid expense_id FK
+        string object_key
+        string ocr_status
+        string mongo_ref_id
+    }
+```
+
+As três tabelas repetem `tenant_id` intencionalmente. Isso permite índices e
+RLS diretos em cada tabela de negócio, sem depender de joins para descobrir o
+tenant. A URL pré-assinada do Object Storage é gerada sob demanda e expira em
+pouco tempo; somente a chave estável do objeto fica persistida.
 
 Comandos Alembic:
 
