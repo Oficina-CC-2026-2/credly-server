@@ -18,6 +18,10 @@ services:
       CREDLY_ENVIRONMENT: ${CREDLY_ENVIRONMENT:-development}
       CREDLY_MONGO_URL: mongodb://mongo:27017
       CREDLY_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
+      CREDLY_OBJECT_STORAGE_ENDPOINT: ${CREDLY_OBJECT_STORAGE_ENDPOINT:-http://localhost:9000}
+      CREDLY_OBJECT_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:-credly-minio}
+      CREDLY_OBJECT_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-credly-minio-development}
+      CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
       CREDLY_ACCESS_TOKEN_TTL_SECONDS: ${CREDLY_ACCESS_TOKEN_TTL_SECONDS:-300}
       CREDLY_REFRESH_TOKEN_TTL_SECONDS: ${CREDLY_REFRESH_TOKEN_TTL_SECONDS:-604800}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-${CREDLY_JWT_SECRET:?Configure JWT_SECRET_KEY}}
@@ -28,6 +32,8 @@ services:
         condition: service_healthy
       mongo:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
 
   db:
     image: postgres:16-alpine
@@ -74,7 +80,49 @@ services:
       timeout: 5s
       retries: 10
 
+  minio:
+    image: credly-minio:local
+    build:
+      context: .
+      dockerfile: docker/minio/Dockerfile
+    container_name: credly-minio
+    restart: always
+    command: server /data --console-address ":9001"
+    ports:
+      - "${MINIO_HOST_IP:-127.0.0.1}:9000:9000"
+      - "127.0.0.1:9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-credly-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-credly-minio-development}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio-init:
+    image: credly-minio:local
+    build:
+      context: .
+      dockerfile: docker/minio/Dockerfile
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-credly-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-credly-minio-development}
+      CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" &&
+        mc mb --ignore-existing "local/$${CREDLY_OBJECT_STORAGE_BUCKET}" &&
+        mc anonymous set none "local/$${CREDLY_OBJECT_STORAGE_BUCKET}"
+
 volumes:
   redis_data:
   postgres_data:
   mongo_data:
+  minio_data:

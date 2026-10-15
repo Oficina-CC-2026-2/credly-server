@@ -29,6 +29,7 @@ aprovação e reembolso ainda não fazem parte desta implementação.
 | SQLAlchemy 2 assíncrono + asyncpg | persistência |
 | PostgreSQL 16 | banco relacional e RLS |
 | Redis 7 | rate limit e denylist de refresh tokens |
+| MinIO | bucket privado e URLs S3 pré-assinadas para notas |
 | Argon2 | hash de senha |
 | PyJWT | emissão e validação HS256 |
 | Alembic | migrations |
@@ -115,6 +116,10 @@ CREDLY_ACCESS_TOKEN_TTL_SECONDS=300
 CREDLY_REFRESH_TOKEN_TTL_SECONDS=604800
 CREDLY_DATABASE_URL=postgresql+asyncpg://credly:credly@localhost:5433/credly
 CREDLY_REDIS_URL=redis://localhost:6379/0
+CREDLY_OBJECT_STORAGE_ENDPOINT=http://localhost:9000
+CREDLY_OBJECT_STORAGE_ACCESS_KEY=credly-minio
+CREDLY_OBJECT_STORAGE_SECRET_KEY=credly-minio-development
+CREDLY_OBJECT_STORAGE_BUCKET=credly-receipts
 CREDLY_POSTGRES_USER=credly
 CREDLY_POSTGRES_PASSWORD=credly
 CREDLY_POSTGRES_DB=credly
@@ -132,6 +137,12 @@ Nunca versione `.env` ou uma chave JWT real.
 | `CREDLY_REFRESH_TOKEN_TTL_SECONDS` | duração do refresh token | `604800` |
 | `CREDLY_DATABASE_URL` | URL assíncrona completa do PostgreSQL | montada pelas variáveis abaixo |
 | `CREDLY_REDIS_URL` | conexão Redis | `redis://localhost:6379/0` |
+| `CREDLY_OBJECT_STORAGE_ENDPOINT` | endereço público usado nas URLs pré-assinadas | `http://localhost:9000` |
+| `CREDLY_OBJECT_STORAGE_ACCESS_KEY` | access key S3/MinIO | `credly-minio` em desenvolvimento |
+| `CREDLY_OBJECT_STORAGE_SECRET_KEY` | secret key S3/MinIO | somente configuração local/secret manager |
+| `CREDLY_OBJECT_STORAGE_BUCKET` | bucket privado das notas | `credly-receipts` |
+| `CREDLY_RECEIPT_URL_TTL_SECONDS` | validade das URLs de upload e leitura | `300` |
+| `CREDLY_RECEIPT_MAX_SIZE_BYTES` | tamanho máximo declarado e assinado | `10485760` |
 | `CREDLY_POSTGRES_USER` | usuário PostgreSQL | `credly` |
 | `CREDLY_POSTGRES_PASSWORD` | senha PostgreSQL | `credly` |
 | `CREDLY_POSTGRES_DB` | nome do banco | `credly` |
@@ -149,7 +160,7 @@ execute o seed:
 
 ```bash
 uv sync --locked
-docker compose up -d db redis
+docker compose up -d db redis mongo minio minio-init
 uv run --no-sync alembic upgrade head
 uv run --no-sync python -m app.db.seed
 uv run --no-sync uvicorn app.main:app --reload
@@ -167,7 +178,7 @@ A aplicação fica disponível em:
 Com o `.env` configurado:
 
 ```bash
-docker compose up -d db redis
+docker compose up -d db redis mongo minio minio-init
 docker compose run --build --rm api uv run --no-sync alembic upgrade head
 docker compose run --build --rm api uv run --no-sync python -m app.db.seed
 docker compose up --build -d api
@@ -232,6 +243,41 @@ O seed é idempotente: pode ser executado novamente. Os tenants e usuários de
 desenvolvimento existentes são atualizados sem criar duplicatas.
 
 ## API HTTP
+
+### Upload privado de notas
+
+`POST /uploads/receipts` aceita somente colaborador autenticado e recebe os
+metadados do arquivo, não os bytes. São permitidos `image/jpeg`, `image/png` e
+`application/pdf`, com limite padrão de 10 MB. A resposta contém uma URL de
+upload válida por cinco minutos, uma `object_key` iniciada pelo `tenant_id` do
+JWT e os cabeçalhos que precisam acompanhar o `PUT` direto ao Object Storage.
+
+```bash
+curl -X POST http://localhost:8000/uploads/receipts \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"content_type":"image/jpeg","size_bytes":2457600}'
+```
+
+O aplicativo envia o arquivo diretamente para `upload_url`, repetindo
+exatamente `Content-Type` e `Content-Length` de `required_headers`. Para exibir
+a nota, chama `POST /uploads/receipts/read` com `object_key` no corpo e recebe
+uma URL de leitura com a mesma expiração curta. A chave não fica no caminho ou
+na query string, evitando exposição em access logs. Uma chave de outro tenant
+retorna 404.
+
+O bucket `credly-receipts` é criado pelo serviço `minio-init` sem acesso
+anônimo. A API não devolve URL pública permanente, não recebe a imagem e não
+registra URL pré-assinada, chave do objeto ou conteúdo da nota nos logs.
+A porta S3 (`9000`) é publicada em `127.0.0.1` por padrão e o Console (`9001`)
+permanece sempre local. Para testar em um celular físico numa rede confiável,
+defina `MINIO_HOST_IP=0.0.0.0` e
+`CREDLY_OBJECT_STORAGE_ENDPOINT=http://IP_LAN_DO_COMPUTADOR:9000` no `.env`.
+Isso torna o endpoint alcançável pelo app, mas mantém o bucket privado: somente
+URLs pré-assinadas e temporárias autorizam upload ou leitura.
+O ambiente de desenvolvimento compila os binários oficiais `minio` e `mc` a
+partir dos módulos Go fixados em `docker/minio/Dockerfile`. A imagem local
+`credly-minio:local` evita depender de autenticação no Docker Hub ou Quay.
 
 ### Rotas de sistema
 

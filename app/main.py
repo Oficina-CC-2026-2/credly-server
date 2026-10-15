@@ -20,6 +20,8 @@ from app.presentation.http.invites import router as invites_router
 from app.presentation.http.users import router as users_router
 from app.presentation.http.routes import create_system_router
 from app.presentation.http.sprint3 import tenants, categories, onboarding
+from app.presentation.http.uploads import router as uploads_router
+from app.core.object_storage import S3ReceiptStorage
 
 
 def build_login(settings: Settings, sessions: async_sessionmaker | None,
@@ -98,6 +100,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.refresh_use_case = None
     application.state.logout_use_case = None
     application.state.get_me_use_case = None
+    application.state.receipt_storage = S3ReceiptStorage(
+        endpoint=app_settings.object_storage_endpoint,
+        access_key=app_settings.object_storage_access_key,
+        secret_key=app_settings.object_storage_secret_key.get_secret_value(),
+        bucket=app_settings.object_storage_bucket,
+        region=app_settings.object_storage_region,
+        expires_in=app_settings.receipt_url_ttl_seconds,
+        max_size_bytes=app_settings.receipt_max_size_bytes,
+    )
 
     @application.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
@@ -115,6 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(tenants)
     application.include_router(categories)
     application.include_router(onboarding)
+    application.include_router(uploads_router)
     return application
 
 

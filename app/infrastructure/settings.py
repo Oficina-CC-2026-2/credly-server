@@ -22,6 +22,13 @@ class Settings(BaseSettings):
     invitation_acceptance_url: str = "http://localhost:5173/accept-invite"
     mongo_url: SecretStr = SecretStr("mongodb://localhost:27017")
     mongo_db: str = "credly"
+    object_storage_endpoint: str = "http://localhost:9000"
+    object_storage_access_key: str = "credly-minio"
+    object_storage_secret_key: SecretStr = SecretStr("credly-minio-development")
+    object_storage_bucket: str = "credly-receipts"
+    object_storage_region: str = "us-east-1"
+    receipt_url_ttl_seconds: int = Field(default=300, ge=1, le=900)
+    receipt_max_size_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
 
     @field_validator("jwt_secret")
     @classmethod
