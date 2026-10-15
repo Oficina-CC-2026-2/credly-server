@@ -76,6 +76,41 @@ def test_read_url_rejects_another_tenants_key() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "object_key",
+    [
+        f"{TENANT_A}/receipts/arbitrary.pdf",
+        f"{TENANT_A}/receipts/{uuid4()}.exe",
+        f"{TENANT_A}/receipts/nested/{uuid4()}.jpg",
+        f"{TENANT_A}/receipts/../{uuid4()}.jpg",
+    ],
+)
+def test_read_url_only_accepts_keys_generated_by_the_receipt_service(
+    object_key: str,
+) -> None:
+    with pytest.raises(InvalidReceiptUpload, match="tenant"):
+        storage().create_receipt_read_url(TENANT_A, object_key)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "ftp://localhost:9000",
+        "http://user:password@localhost:9000",
+        "http://localhost:9000/internal",
+        "http://localhost:9000?secret=value",
+    ],
+)
+def test_storage_rejects_ambiguous_or_credential_bearing_endpoints(endpoint: str) -> None:
+    with pytest.raises(ValueError, match="endpoint"):
+        S3ReceiptStorage(
+            endpoint=endpoint,
+            access_key="access",
+            secret_key="secret",
+            bucket="private-receipts",
+        )
+
+
 def test_development_bucket_is_initialized_without_anonymous_access() -> None:
     compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text()
     assert "image: credly-minio:local" in compose

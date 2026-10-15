@@ -264,7 +264,9 @@ exatamente `Content-Type` e `Content-Length` de `required_headers`. Para exibir
 a nota, chama `POST /uploads/receipts/read` com `object_key` no corpo e recebe
 uma URL de leitura com a mesma expiração curta. A chave não fica no caminho ou
 na query string, evitando exposição em access logs. Uma chave de outro tenant
-retorna 404.
+retorna 404. O backend também rejeita nomes arbitrários: apenas chaves no
+formato emitido pelo próprio serviço (`{tenant_id}/receipts/{uuid}.jpg|png|pdf`)
+podem receber URL de leitura.
 
 O bucket `credly-receipts` é criado pelo serviço `minio-init` sem acesso
 anônimo. A API não devolve URL pública permanente, não recebe a imagem e não
@@ -443,8 +445,13 @@ Restrições relevantes:
 - toda viagem, despesa e nota possui `tenant_id` e índice composto iniciado
   pelo tenant;
 - `trip`, `expense` e `receipt` usam RLS forçada para impedir acesso cruzado;
+- as chaves estrangeiras incluem o `tenant_id`: uma viagem não pode apontar
+  para usuário de outra empresa, nem uma despesa ou nota para registros de
+  outro tenant;
 - o banco guarda `object_key` da nota, nunca uma URL de leitura permanente;
-- uma viagem só pode terminar na mesma data ou depois de começar.
+- uma viagem aberta não possui `end_date`; uma viagem encerrada exige essa data,
+  que deve ser igual ou posterior ao início;
+- a mesma chave privada não pode ser vinculada a duas notas no mesmo tenant.
 
 ### ERD — viagens e despesas
 

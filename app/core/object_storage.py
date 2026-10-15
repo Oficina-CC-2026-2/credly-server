@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import hmac
+import re
 from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID, uuid4
 
@@ -44,12 +45,24 @@ class S3ReceiptStorage:
         max_size_bytes: int = 10 * 1024 * 1024,
     ) -> None:
         parsed = urlsplit(endpoint.rstrip("/"))
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
             raise ValueError("Invalid object storage endpoint")
         if not access_key or not secret_key or not bucket:
             raise ValueError("Object storage credentials and bucket are required")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
+            raise ValueError("Invalid object storage bucket")
         if not 1 <= expires_in <= 900:
             raise ValueError("Receipt URL expiration must be between 1 and 900 seconds")
+        if max_size_bytes <= 0:
+            raise ValueError("Receipt maximum size must be positive")
         self.endpoint = endpoint.rstrip("/")
         self.host = parsed.netloc
         self.access_key = access_key
@@ -80,8 +93,12 @@ class S3ReceiptStorage:
         )
 
     def create_receipt_read_url(self, tenant_id: UUID, object_key: str) -> PresignedRequest:
-        prefix = f"{tenant_id}/receipts/"
-        if not object_key.startswith(prefix) or object_key == prefix or ".." in object_key:
+        expected_key = re.compile(
+            rf"^{re.escape(str(tenant_id))}/receipts/"
+            r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
+            r"\.(?:jpg|png|pdf)$"
+        )
+        if expected_key.fullmatch(object_key) is None:
             raise InvalidReceiptUpload("Chave de nota inválida para este tenant")
         return PresignedRequest(
             url=self._presign("GET", object_key),

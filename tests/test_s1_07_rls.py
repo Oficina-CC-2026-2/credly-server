@@ -1,4 +1,6 @@
 import asyncio
+import re
+
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -58,13 +60,20 @@ def test_s1_07_all_rls_criteria():
             ))
             explain_output = "\\n".join(row[0] for row in result.fetchall())
             assert "Index Scan" in explain_output or "Bitmap Index Scan" in explain_output
-            assert any(
-                index_name in explain_output
-                for index_name in (
-                    "ix_user_tenant",
-                    "uq_user_tenant_email_normalized",
-                )
-            ), "Planner não usou nenhum índice composto de tenant!"
+            result = await session.execute(text("""
+                SELECT indexname, indexdef
+                FROM pg_indexes
+                WHERE schemaname = current_schema() AND tablename = 'user'
+            """))
+            tenant_first_indexes = {
+                index_name
+                for index_name, index_definition in result
+                if re.search(r"\(\s*tenant_id\s*(?:,|\))", index_definition)
+            }
+            assert tenant_first_indexes
+            assert any(index_name in explain_output for index_name in tenant_first_indexes), (
+                "Planner não usou nenhum índice iniciado por tenant_id!"
+            )
 
         # ---------------------------------------------------------
         # CRITÉRIO 4: Teste de Leak no Connection Pool

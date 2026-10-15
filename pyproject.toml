@@ -35,3 +35,8 @@ package = false
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+filterwarnings = [
+    # Starlette 0.38 still imports the compatibility module exposed by
+    # python-multipart. Keep this narrow until FastAPI upgrades Starlette.
+    "ignore:Please use `import python_multipart` instead.:PendingDeprecationWarning:starlette.formparsers",
+]

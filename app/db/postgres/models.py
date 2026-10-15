@@ -8,6 +8,7 @@ from sqlalchemy import (
     String,
     Boolean,
     ForeignKey,
+    ForeignKeyConstraint,
     DateTime,
     UniqueConstraint,
     CheckConstraint,
@@ -93,7 +94,7 @@ class Tenant(Base):
         "Invitation", back_populates="tenant", cascade="all, delete-orphan"
     )
     trips: Mapped[List["Trip"]] = relationship(
-        "Trip", back_populates="tenant", cascade="all, delete-orphan"
+        "Trip", back_populates="tenant", cascade="all, delete-orphan", overlaps="trips,user"
     )
 
     __table_args__ = (
@@ -175,6 +176,7 @@ class User(Base):
     # Constraints
     __table_args__ = (
         UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),
+        UniqueConstraint("tenant_id", "id", name="uq_user_tenant_id_id"),
         CheckConstraint(
             "(role = 'super_admin' AND tenant_id IS NULL) OR (role != 'super_admin' AND tenant_id IS NOT NULL)",
             name="chk_user_tenant_id_by_role"
@@ -191,7 +193,7 @@ class User(Base):
         "User", back_populates="manager"
     )
     trips: Mapped[List["Trip"]] = relationship(
-        "Trip", back_populates="user", cascade="all, delete-orphan"
+        "Trip", back_populates="user", cascade="all, delete-orphan", overlaps="tenant,trips"
     )
 
 
@@ -201,8 +203,14 @@ class ExpenseCategory(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
-    expenses: Mapped[List["Expense"]] = relationship("Expense", back_populates="category")
-    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_expense_category_tenant_name"), Index("ix_expense_category_tenant_id", "tenant_id", "id"),)
+    expenses: Mapped[List["Expense"]] = relationship(
+        "Expense", back_populates="category", overlaps="expenses,trip"
+    )
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_expense_category_tenant_name"),
+        UniqueConstraint("tenant_id", "id", name="uq_expense_category_tenant_id_id"),
+        Index("ix_expense_category_tenant_id", "tenant_id", "id"),
+    )
 
 
 class ReimbursementPolicy(Base):
@@ -288,7 +296,7 @@ class Trip(Base):
         UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("user.id", ondelete="RESTRICT"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     origin_city: Mapped[str] = mapped_column(String(150), nullable=False)
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
@@ -303,10 +311,17 @@ class Trip(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    tenant: Mapped["Tenant"] = relationship("Tenant", back_populates="trips")
-    user: Mapped["User"] = relationship("User", back_populates="trips")
+    tenant: Mapped["Tenant"] = relationship(
+        "Tenant", back_populates="trips", overlaps="trips,user"
+    )
+    user: Mapped["User"] = relationship(
+        "User", back_populates="trips", overlaps="tenant,trips"
+    )
     expenses: Mapped[List["Expense"]] = relationship(
-        "Expense", back_populates="trip", cascade="all, delete-orphan"
+        "Expense",
+        back_populates="trip",
+        cascade="all, delete-orphan",
+        overlaps="category,expenses",
     )
 
     __table_args__ = (
@@ -314,6 +329,18 @@ class Trip(Base):
             "end_date IS NULL OR end_date >= start_date",
             name="chk_trip_end_not_before_start",
         ),
+        CheckConstraint(
+            "(status = 'aberta' AND end_date IS NULL) OR "
+            "(status = 'encerrada' AND end_date IS NOT NULL)",
+            name="chk_trip_status_end_date",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["user.tenant_id", "user.id"],
+            name="fk_trip_tenant_user",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("tenant_id", "id", name="uq_trip_tenant_id_id"),
         Index("ix_trip_tenant_user", "tenant_id", "user_id"),
         Index("ix_trip_tenant_status", "tenant_id", "status"),
     )
@@ -329,11 +356,10 @@ class Expense(Base):
         UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
     )
     trip_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("trip.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     category_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("expense_category.id", ondelete="RESTRICT"),
         nullable=False,
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
@@ -345,9 +371,11 @@ class Expense(Base):
     policy_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     policy_reasons: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
 
-    trip: Mapped["Trip"] = relationship("Trip", back_populates="expenses")
+    trip: Mapped["Trip"] = relationship(
+        "Trip", back_populates="expenses", overlaps="category,expenses"
+    )
     category: Mapped["ExpenseCategory"] = relationship(
-        "ExpenseCategory", back_populates="expenses"
+        "ExpenseCategory", back_populates="expenses", overlaps="expenses,trip"
     )
     receipt: Mapped[Optional["Receipt"]] = relationship(
         "Receipt", back_populates="expense", cascade="all, delete-orphan", uselist=False
@@ -359,6 +387,19 @@ class Expense(Base):
             "policy_status IS NULL OR policy_status IN ('conforme', 'alerta', 'violacao')",
             name="chk_expense_policy_status",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trip.tenant_id", "trip.id"],
+            name="fk_expense_tenant_trip",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "category_id"],
+            ["expense_category.tenant_id", "expense_category.id"],
+            name="fk_expense_tenant_category",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("tenant_id", "id", name="uq_expense_tenant_id_id"),
         Index("ix_expense_tenant_date", "tenant_id", "expense_date"),
         Index("ix_expense_tenant_trip", "tenant_id", "trip_id"),
     )
@@ -374,7 +415,7 @@ class Receipt(Base):
         UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
     )
     expense_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("expense.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), nullable=False
     )
     object_key: Mapped[str] = mapped_column(String(1024), nullable=False)
     ocr_status: Mapped[ReceiptOcrStatus] = mapped_column(
@@ -391,7 +432,18 @@ class Receipt(Base):
     expense: Mapped["Expense"] = relationship("Expense", back_populates="receipt")
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "expense_id"],
+            ["expense.tenant_id", "expense.id"],
+            name="fk_receipt_tenant_expense",
+            ondelete="CASCADE",
+        ),
         UniqueConstraint("tenant_id", "expense_id", name="uq_receipt_tenant_expense"),
+        UniqueConstraint("tenant_id", "object_key", name="uq_receipt_tenant_object_key"),
+        CheckConstraint(
+            "object_key LIKE CAST(tenant_id AS VARCHAR) || '/receipts/%'",
+            name="chk_receipt_object_key_tenant_prefix",
+        ),
         Index("ix_receipt_tenant_expense", "tenant_id", "expense_id"),
         Index("ix_receipt_tenant_ocr_status", "tenant_id", "ocr_status"),
     )
