@@ -113,6 +113,7 @@ Resposta `200 OK`:
       "policy_reasons": [
         "Alimentação: R$ 120,00 acima do limite de R$ 80,00"
       ],
+      "ocr_status": "pendente",
       "receipt": {
         "id": "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b",
         "object_key": "bc715849-43e7-4ffd-9a02-f1d886be6567/receipts/4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f.jpg",
@@ -149,7 +150,8 @@ Requisição:
   "category_id": "30000000-0000-0000-0000-000000000001",
   "amount": "120.00",
   "expense_date": "2026-10-21",
-  "object_key": "bc715849-43e7-4ffd-9a02-f1d886be6567/receipts/4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f.jpg"
+  "object_key": "bc715849-43e7-4ffd-9a02-f1d886be6567/receipts/4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f.jpg",
+  "has_receipt": true
 }
 ```
 
@@ -167,6 +169,7 @@ Resposta `201 Created`:
   "policy_reasons": [
     "Alimentação: R$ 120,00 acima do limite de R$ 80,00"
   ],
+  "ocr_status": "pendente",
   "receipt": {
     "id": "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b",
     "object_key": "bc715849-43e7-4ffd-9a02-f1d886be6567/receipts/4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f.jpg",
@@ -209,6 +212,7 @@ Resposta `200 OK`:
   "policy_reasons": [
     "Alimentação: R$ 120,00 acima do limite de R$ 80,00"
   ],
+  "ocr_status": "pendente",
   "receipt": {
     "id": "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b",
     "object_key": "bc715849-43e7-4ffd-9a02-f1d886be6567/receipts/4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f.jpg",
@@ -307,3 +311,4 @@ Aceita JPEG, PNG e PDF até 10 MB. A chave sempre começa com `{tenant_id}/recei
 - Onde salvar o resumo consolidado da S4-06 (tabela `trip_summary` ou campo na viagem): combinar com o Lucas.
 - Totais por categoria seguem a "seção 9 do documento" citada na S4-06; conferir quando o documento estiver disponível.
 - Admin pode abrir viagem? O contrato permite a qualquer usuário com tenant; confirmar com o PO.
+- App mobile (credly-web, `trip-service.ts`): ler `items` da listagem paginada em vez de uma lista simples.

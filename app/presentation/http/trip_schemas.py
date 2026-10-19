@@ -116,6 +116,7 @@ class ExpenseCreate(BaseModel):
         "amount": "120.00",
         "expense_date": "2026-10-21",
         "object_key": OBJECT_KEY,
+        "has_receipt": True,
     }]})
 
     category_id: UUID
@@ -125,6 +126,16 @@ class ExpenseCreate(BaseModel):
         default=None,
         description="Chave devolvida por POST /uploads/receipts; omitir quando não há nota.",
     )
+    has_receipt: bool | None = Field(
+        default=None,
+        description="Opcional (o app mobile envia). Se vier, precisa bater com a object_key.",
+    )
+
+    @model_validator(mode="after")
+    def receipt_flag_matches_object_key(self):
+        if self.has_receipt is not None and self.has_receipt != (self.object_key is not None):
+            raise ValueError("has_receipt deve ser true somente quando object_key é enviada")
+        return self
 
 
 class ExpenseUpdate(BaseModel):
@@ -161,6 +172,7 @@ class ExpenseResponse(BaseModel):
         "status": "registrada",
         "policy_status": "alerta",
         "policy_reasons": ["Alimentação: R$ 120,00 acima do limite de R$ 80,00"],
+        "ocr_status": "pendente",
         "receipt": ReceiptResponse.model_config["json_schema_extra"]["examples"][0],
     }]})
 
@@ -172,6 +184,10 @@ class ExpenseResponse(BaseModel):
     status: str
     policy_status: PolicyStatus | None
     policy_reasons: list[str]
+    ocr_status: ReceiptOcrStatus | None = Field(
+        default=None,
+        description="Cópia de receipt.ocr_status na raiz, lida pelo app mobile; null sem nota.",
+    )
     receipt: ReceiptResponse | None
 
 

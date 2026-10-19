@@ -132,3 +132,37 @@ def test_receipt_upload_routes_follow_s1_10_pattern():
     for name in ("ReceiptUploadRequest", "ReceiptUploadResponse",
                  "ReceiptReadRequest", "ReceiptReadResponse"):
         assert components[name].get("examples") or components[name].get("example"), name
+
+
+def test_expense_create_accepts_payload_sent_by_mobile_app():
+    """Corpo idêntico ao de mobile/src/travel/expense-service.ts (credly-web)."""
+    import pytest
+    from pydantic import ValidationError
+
+    base = {
+        "category_id": contract.FOOD_ID,
+        "amount": "120.00",
+        "expense_date": "2026-10-21",
+    }
+    with_receipt = contract.ExpenseCreate.model_validate(
+        {**base, "object_key": contract.OBJECT_KEY, "has_receipt": True}
+    )
+    without_receipt = contract.ExpenseCreate.model_validate({**base, "has_receipt": False})
+    assert with_receipt.object_key == contract.OBJECT_KEY
+    assert without_receipt.object_key is None
+
+    for inconsistent in (
+        {**base, "has_receipt": True},
+        {**base, "object_key": contract.OBJECT_KEY, "has_receipt": False},
+    ):
+        with pytest.raises(ValidationError, match="has_receipt"):
+            contract.ExpenseCreate.model_validate(inconsistent)
+
+
+def test_expense_response_exposes_ocr_status_at_root_for_mobile_app():
+    example = contract.ExpenseResponse.model_config["json_schema_extra"]["examples"][0]
+    assert example["ocr_status"] == example["receipt"]["ocr_status"] == "pendente"
+    without_receipt = contract.ExpenseResponse.model_validate(
+        {**example, "ocr_status": None, "receipt": None}
+    )
+    assert without_receipt.ocr_status is None
