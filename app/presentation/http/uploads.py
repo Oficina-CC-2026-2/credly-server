@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.object_storage import InvalidReceiptUpload, S3ReceiptStorage
 from app.domain.auth import AuthenticatedUser
+from app.presentation.http.auth import ErrorResponse
 from app.presentation.http.dependencies import get_current_user
 
 
@@ -19,7 +20,17 @@ class ReceiptUploadRequest(BaseModel):
     )
 
 
+KEY_EXAMPLE = "bc715849-43e7-4ffd-9a02-f1d886be6567/receipts/4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f.jpg"
+
+
 class ReceiptUploadResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "upload_url": "https://storage.example.test/credly-receipts/" + KEY_EXAMPLE + "?X-Amz-Signature=...",
+        "object_key": KEY_EXAMPLE,
+        "expires_in": 300,
+        "required_headers": {"Content-Type": "image/jpeg"},
+    }]})
+
     upload_url: str
     object_key: str
     expires_in: int
@@ -27,6 +38,12 @@ class ReceiptUploadResponse(BaseModel):
 
 
 class ReceiptReadResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "read_url": "https://storage.example.test/credly-receipts/" + KEY_EXAMPLE + "?X-Amz-Signature=...",
+        "object_key": KEY_EXAMPLE,
+        "expires_in": 300,
+    }]})
+
     read_url: str
     object_key: str
     expires_in: int
@@ -35,7 +52,20 @@ class ReceiptReadResponse(BaseModel):
 class ReceiptReadRequest(BaseModel):
     # Keep the private key in the JSON body. Access logs record paths, so it
     # must never be a path or query parameter.
-    object_key: str = Field(examples=["tenant-uuid/receipts/receipt-uuid.jpg"])
+    model_config = ConfigDict(json_schema_extra={"examples": [{"object_key": KEY_EXAMPLE}]})
+
+    object_key: str = Field(examples=[KEY_EXAMPLE])
+
+
+def _error(description: str, detail: str) -> dict:
+    return {
+        "model": ErrorResponse,
+        "description": description,
+        "content": {"application/json": {"example": {"detail": detail}}},
+    }
+
+
+UNAUTHORIZED = _error("Token ausente, inválido ou expirado.", "Não autenticado")
 
 
 async def storage(request: Request) -> S3ReceiptStorage:
@@ -52,7 +82,14 @@ def tenant_id(user: AuthenticatedUser):
     "",
     response_model=ReceiptUploadResponse,
     status_code=status.HTTP_201_CREATED,
-    responses={401: {"description": "Token ausente ou inválido"}, 403: {"description": "Apenas colaborador do tenant"}, 422: {"description": "Tipo ou tamanho inválido"}},
+    summary="Gerar URL de envio da nota",
+    description="Devolve uma URL pré-assinada (PUT, expira em 5 min) e a chave do objeto, "
+    "sempre com o prefixo `{tenant_id}/`. Aceita JPEG, PNG e PDF até 10 MB.",
+    responses={
+        401: UNAUTHORIZED,
+        403: _error("Apenas colaboradores do tenant enviam notas.", "Apenas colaboradores enviam notas"),
+        422: _error("Tipo de arquivo ou tamanho inválido.", "Formato inválido. Envie JPEG, PNG ou PDF"),
+    },
 )
 async def create_receipt_upload(
     body: ReceiptUploadRequest,
@@ -78,7 +115,13 @@ async def create_receipt_upload(
 @router.post(
     "/read",
     response_model=ReceiptReadResponse,
-    responses={401: {"description": "Token ausente ou inválido"}, 403: {"description": "Tenant inválido"}, 404: {"description": "Chave não pertence ao tenant"}},
+    summary="Gerar URL de leitura da nota",
+    description="A chave vai no corpo, nunca na URL. Chave de outro tenant devolve 404.",
+    responses={
+        401: UNAUTHORIZED,
+        403: _error("Usuário sem tenant (Super Admin).", "Usuário sem tenant"),
+        404: _error("A chave não pertence ao tenant do token.", "Nota não encontrada"),
+    },
 )
 async def create_receipt_read_url(
     body: ReceiptReadRequest,

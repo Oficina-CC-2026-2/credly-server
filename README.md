@@ -646,3 +646,11 @@ pelo JWT. O contrato público aceita somente as roles `admin` e `user`;
 `user` é persistida como `colaborador` para manter compatibilidade com o RBAC e
 os dados existentes. `super_admin`, `financeiro` e qualquer `tenant_id` enviado
 pelo cliente são rejeitados.
+
+### Contrato de viagens e despesas — S4-09
+
+O contrato das rotas da Sprint 4 (viagens, despesas, envio da nota e
+encerramento) está em `docs/contrato-s4-viagens-despesas.md` e é gerado dos
+schemas de `app/presentation/http/trip_schemas.py`. As rotas devem usar
+`ENDPOINT_DOCS[<operação>]` no decorator para que o Swagger mostre os mesmos
+exemplos e códigos de erro.
