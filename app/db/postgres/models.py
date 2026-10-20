@@ -370,6 +370,9 @@ class Expense(Base):
     has_receipt: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     policy_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     policy_reasons: Mapped[Optional[list[str]]] = mapped_column(JSON, nullable=True)
+    idempotency_key: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
 
     trip: Mapped["Trip"] = relationship(
         "Trip", back_populates="expenses", overlaps="category,expenses"
@@ -400,6 +403,9 @@ class Expense(Base):
             ondelete="RESTRICT",
         ),
         UniqueConstraint("tenant_id", "id", name="uq_expense_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id", "idempotency_key", name="uq_expense_tenant_idempotency"
+        ),
         Index("ix_expense_tenant_date", "tenant_id", "expense_date"),
         Index("ix_expense_tenant_trip", "tenant_id", "trip_id"),
     )

@@ -2,6 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
+from uuid import UUID
 
 from app.core.object_storage import InvalidReceiptUpload, S3ReceiptStorage
 from app.domain.auth import AuthenticatedUser
@@ -14,6 +15,10 @@ router = APIRouter(prefix="/uploads/receipts", tags=["Upload de notas"])
 class ReceiptUploadRequest(BaseModel):
     content_type: str = Field(examples=["image/jpeg"])
     size_bytes: int = Field(gt=0, examples=[2457600])
+    idempotency_key: UUID | None = Field(
+        default=None,
+        description="Reutilize a chave da operação offline para receber a mesma object_key.",
+    )
     model_config = ConfigDict(
         json_schema_extra={"example": {"content_type": "image/jpeg", "size_bytes": 2457600}}
     )
@@ -63,7 +68,10 @@ async def create_receipt_upload(
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Apenas colaboradores enviam notas")
     try:
         result = receipt_storage.create_receipt_upload(
-            tenant_id(user), content_type=body.content_type, size_bytes=body.size_bytes
+            tenant_id(user),
+            content_type=body.content_type,
+            size_bytes=body.size_bytes,
+            object_id=body.idempotency_key,
         )
     except InvalidReceiptUpload as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None

@@ -271,6 +271,8 @@ podem receber URL de leitura.
 O bucket `credly-receipts` é criado pelo serviço `minio-init` sem acesso
 anônimo. A API não devolve URL pública permanente, não recebe a imagem e não
 registra URL pré-assinada, chave do objeto ou conteúdo da nota nos logs.
+O MinIO aceita requisições do navegador somente das origens locais definidas em
+`MINIO_API_CORS_ALLOW_ORIGIN`; isso não concede acesso anônimo ao bucket.
 A porta S3 (`9000`) é publicada em `127.0.0.1` por padrão e o Console (`9001`)
 permanece sempre local. Para testar em um celular físico numa rede confiável,
 defina `MINIO_HOST_IP=0.0.0.0` e
@@ -280,6 +282,19 @@ URLs pré-assinadas e temporárias autorizam upload ou leitura.
 O ambiente de desenvolvimento compila os binários oficiais `minio` e `mc` a
 partir dos módulos Go fixados em `docker/minio/Dockerfile`. A imagem local
 `credly-minio:local` evita depender de autenticação no Docker Hub ou Quay.
+
+### Despesa offline e idempotência
+
+O aplicativo envia `idempotency_key` em `POST /trips/{trip_id}/expenses`.
+A chave é única dentro do tenant: repetir a mesma operação devolve a despesa
+original com `200 OK` e `Idempotency-Replayed: true`, sem executar novamente a
+avaliação nem criar outra despesa. A primeira gravação responde `201 Created`.
+
+O upload aceita a mesma chave em `POST /uploads/receipts`. Repetições geram a
+mesma `object_key`, evitando arquivos órfãos quando a conexão cai depois do
+upload. O backend obtém tenant e colaborador exclusivamente do JWT, valida que
+a viagem pertence ao usuário, exige viagem aberta e usa categorias ativas do
+tenant. A resposta da despesa contém o resultado real do motor de políticas.
 
 ### Rotas de sistema
 

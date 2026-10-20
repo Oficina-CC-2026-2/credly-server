@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -21,6 +22,7 @@ from app.presentation.http.users import router as users_router
 from app.presentation.http.routes import create_system_router
 from app.presentation.http.sprint3 import tenants, categories, onboarding
 from app.presentation.http.uploads import router as uploads_router
+from app.presentation.http.expenses import router as expenses_router
 from app.core.object_storage import S3ReceiptStorage
 
 
@@ -87,6 +89,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
     )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=app_settings.cors_origins,
+        allow_origin_regex=(
+            r"^http://(localhost|127\.0\.0\.1):\d+$" if not production else None
+        ),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["Idempotency-Replayed"],
+    )
     application.state.authenticate_token = (
         AuthenticateToken(TokenService(app_settings.jwt_secret.get_secret_value(),
                                       app_settings.jwt_issuer, app_settings.jwt_audience,
@@ -127,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(categories)
     application.include_router(onboarding)
     application.include_router(uploads_router)
+    application.include_router(expenses_router)
     return application
 
 

@@ -43,6 +43,18 @@ def test_upload_url_is_short_lived_tenant_scoped_and_signs_required_headers() ->
     assert "X-Amz-Signature" in query
 
 
+def test_offline_retry_reuses_the_same_private_object_key() -> None:
+    operation_id = uuid4()
+    first = storage().create_receipt_upload(
+        TENANT_A, content_type="image/jpeg", size_bytes=1024, object_id=operation_id
+    )
+    retry = storage().create_receipt_upload(
+        TENANT_A, content_type="image/jpeg", size_bytes=1024, object_id=operation_id
+    )
+    assert first.object_key == retry.object_key
+    assert first.object_key.endswith(f"/{operation_id}.jpg")
+
+
 @pytest.mark.parametrize(
     ("content_type", "suffix"),
     [("image/jpeg", ".jpg"), ("image/png", ".png"), ("application/pdf", ".pdf")],
