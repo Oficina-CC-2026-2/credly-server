@@ -441,7 +441,8 @@ class Receipt(Base):
         UniqueConstraint("tenant_id", "expense_id", name="uq_receipt_tenant_expense"),
         UniqueConstraint("tenant_id", "object_key", name="uq_receipt_tenant_object_key"),
         CheckConstraint(
-            "object_key LIKE CAST(tenant_id AS VARCHAR) || '/receipts/%'",
+            "object_key LIKE CAST(tenant_id AS VARCHAR) || '/receipts/%' OR "
+            "REPLACE(object_key, '-', '') LIKE tenant_id || '/receipts/%'",
             name="chk_receipt_object_key_tenant_prefix",
         ),
         Index("ix_receipt_tenant_expense", "tenant_id", "expense_id"),

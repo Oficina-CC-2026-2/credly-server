@@ -88,6 +88,13 @@ async def require_admin(user: User):
     finally: tenant_context.reset(token)
 Admin=Annotated[AuthenticatedUser,Depends(require_admin)]
 
+async def require_tenant_member(user: User):
+    if user.tenant_id is None: raise HTTPException(403,'Apenas usuários do tenant')
+    token=tenant_context.set(str(user.tenant_id))
+    try: yield user
+    finally: tenant_context.reset(token)
+TenantMember=Annotated[AuthenticatedUser,Depends(require_tenant_member)]
+
 tenants=APIRouter(prefix='/tenants',tags=['Tenants'])
 @tenants.get('/me',response_model=TenantOut)
 async def me(user: Admin, db: Session):
@@ -199,7 +206,7 @@ async def update_tenant(
 categories=APIRouter(prefix='/categories',tags=['Categorias'])
 CatAdmin = Admin
 @categories.get('',response_model=list[CategoryOut])
-async def list_cat(user:CatAdmin,db:Session): return list((await db.scalars(select(ExpenseCategory).where(ExpenseCategory.tenant_id==user.tenant_id).order_by(ExpenseCategory.name))).all())
+async def list_cat(user:TenantMember,db:Session): return list((await db.scalars(select(ExpenseCategory).where(ExpenseCategory.tenant_id==user.tenant_id).order_by(ExpenseCategory.name))).all())
 @categories.post('',response_model=CategoryOut,status_code=201)
 async def create_cat(body:CategoryWrite,user:CatAdmin,db:Session):
     item=ExpenseCategory(tenant_id=user.tenant_id,name=body.name); db.add(item)

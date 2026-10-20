@@ -1,0 +1,594 @@
+"""Endpoints do épico Viagens & Despesas (S4-02, S4-04, S4-05, S4-06, S4-07)."""
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Annotated
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.application.notifications import NotifyAdminTripClosedUseCase
+from app.core.middleware.tenant_context import tenant_context
+from app.db.postgres.models import (
+    Expense,
+    ExpenseCategory,
+    Receipt,
+    ReceiptOcrStatus,
+    ReimbursementPolicy,
+    Trip,
+    TripStatus,
+)
+from app.db.session import async_session_factory
+from app.domain.auth import AuthenticatedUser
+from app.modules.policies.engine import (
+    ExpenseInput,
+    PolicyInput,
+    RuleInput,
+    RuleType,
+    evaluate,
+)
+from app.presentation.http.dependencies import get_current_user
+from app.presentation.http.trip_schemas import (
+    ENDPOINT_DOCS,
+    CategoryTotal,
+    ExpenseCreate,
+    ExpenseResponse,
+    ExpenseUpdate,
+    ReceiptResponse,
+    TripClose,
+    TripCloseResponse,
+    TripCreate,
+    TripDetailResponse,
+    TripListResponse,
+    TripResponse,
+    TripSummary,
+)
+
+
+async def session() -> AsyncSession:
+    async with async_session_factory() as s:
+        yield s
+
+
+Session = Annotated[AsyncSession, Depends(session)]
+
+
+async def require_tenant_user(
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> AuthenticatedUser:
+    if user.tenant_id is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Tenant suspenso")
+    token = tenant_context.set(str(user.tenant_id))
+    try:
+        yield user
+    finally:
+        tenant_context.reset(token)
+
+
+TenantUser = Annotated[AuthenticatedUser, Depends(require_tenant_user)]
+
+router = APIRouter(tags=["Viagens e despesas"])
+
+
+def _to_expense_response(exp: Expense, receipt_override: Receipt | None = None) -> ExpenseResponse:
+    rcpt = None
+    ocr_st = None
+    r = receipt_override if receipt_override is not None else exp.__dict__.get("receipt")
+    if r is not None:
+        rcpt = ReceiptResponse(
+            id=r.id,
+            object_key=r.object_key,
+            ocr_status=r.ocr_status,
+        )
+        ocr_st = r.ocr_status
+    return ExpenseResponse(
+        id=exp.id,
+        trip_id=exp.trip_id,
+        category_id=exp.category_id,
+        amount=exp.amount,
+        expense_date=exp.expense_date,
+        status=exp.status,
+        policy_status=exp.policy_status,
+        policy_reasons=exp.policy_reasons or [],
+        ocr_status=ocr_st,
+        receipt=rcpt,
+    )
+
+
+def _compute_aggregates(
+    expenses: list[Expense],
+    categories_map: dict[UUID, str],
+) -> tuple[list[CategoryTotal], Decimal]:
+    cat_totals: dict[UUID, Decimal] = {}
+    cat_counts: dict[UUID, int] = {}
+    total_amount = Decimal("0.00")
+
+    for exp in expenses:
+        total_amount += exp.amount
+        cid = exp.category_id
+        cat_totals[cid] = cat_totals.get(cid, Decimal("0.00")) + exp.amount
+        cat_counts[cid] = cat_counts.get(cid, 0) + 1
+
+    totals_by_category = [
+        CategoryTotal(
+            category_id=cid,
+            category_name=categories_map.get(cid, "Outros"),
+            total=cat_totals[cid],
+            expense_count=cat_counts[cid],
+        )
+        for cid in sorted(cat_totals.keys(), key=lambda c: categories_map.get(c, ""))
+    ]
+    return totals_by_category, total_amount
+
+
+# =============================================================================
+# S4-02: Viagens
+# =============================================================================
+
+@router.post("/trips", status_code=status.HTTP_201_CREATED, **ENDPOINT_DOCS["create_trip"])
+async def create_trip(
+    body: TripCreate,
+    user: TenantUser,
+    db: Session,
+) -> TripResponse:
+    trip = Trip(
+        id=uuid4(),
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        origin_city=body.origin_city,
+        start_date=body.start_date,
+        end_date=None,
+        status=TripStatus.aberta,
+    )
+    db.add(trip)
+    await db.commit()
+    await db.refresh(trip)
+    return TripResponse.model_validate(trip)
+
+
+@router.get("/trips", status_code=status.HTTP_200_OK, **ENDPOINT_DOCS["list_trips"])
+async def list_trips(
+    user: TenantUser,
+    db: Session,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> TripListResponse:
+    base_filter = [Trip.tenant_id == user.tenant_id]
+    if user.role not in ("admin", "super_admin"):
+        base_filter.append(Trip.user_id == user.id)
+
+    total = await db.scalar(select(func.count(Trip.id)).where(*base_filter)) or 0
+
+    query = (
+        select(Trip)
+        .where(*base_filter)
+        .order_by(Trip.start_date.desc(), Trip.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    trips = (await db.scalars(query)).all()
+
+    return TripListResponse(
+        items=[TripResponse.model_validate(t) for t in trips],
+        page=page,
+        page_size=page_size,
+        total=total,
+    )
+
+
+@router.get("/trips/{trip_id}", status_code=status.HTTP_200_OK, **ENDPOINT_DOCS["get_trip"])
+async def get_trip(
+    trip_id: UUID,
+    user: TenantUser,
+    db: Session,
+) -> TripDetailResponse:
+    trip = await db.scalar(
+        select(Trip)
+        .where(Trip.id == trip_id, Trip.tenant_id == user.tenant_id)
+    )
+    if trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+    expenses = (
+        await db.scalars(
+            select(Expense)
+            .options(selectinload(Expense.receipt), selectinload(Expense.category))
+            .where(Expense.trip_id == trip.id, Expense.tenant_id == user.tenant_id)
+            .order_by(Expense.expense_date.asc(), Expense.id.asc())
+        )
+    ).all()
+
+    # Mapeamento de categorias
+    all_categories = (
+        await db.scalars(select(ExpenseCategory).where(ExpenseCategory.tenant_id == user.tenant_id))
+    ).all()
+    cat_map = {c.id: c.name for c in all_categories}
+
+    totals_by_cat, total_amount = _compute_aggregates(list(expenses), cat_map)
+
+    return TripDetailResponse(
+        id=trip.id,
+        tenant_id=trip.tenant_id,
+        user_id=trip.user_id,
+        origin_city=trip.origin_city,
+        start_date=trip.start_date,
+        end_date=trip.end_date,
+        status=trip.status,
+        created_at=trip.created_at,
+        expenses=[_to_expense_response(e) for e in expenses],
+        totals_by_category=totals_by_cat,
+        total=total_amount,
+    )
+
+
+# =============================================================================
+# S4-06 & S4-07: Encerramento de Viagem e Notificação
+# =============================================================================
+
+@router.patch("/trips/{trip_id}/close", status_code=status.HTTP_200_OK, **ENDPOINT_DOCS["close_trip"])
+async def close_trip(
+    trip_id: UUID,
+    body: TripClose,
+    user: TenantUser,
+    db: Session,
+) -> TripCloseResponse:
+    trip = await db.scalar(
+        select(Trip)
+        .where(Trip.id == trip_id, Trip.tenant_id == user.tenant_id)
+    )
+    if trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+    if trip.status == TripStatus.encerrada:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
+
+    end_date = body.end_date or date.today()
+    if end_date < trip.start_date:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data de término anterior ao início da viagem")
+
+    trip.status = TripStatus.encerrada
+    trip.end_date = end_date
+
+    expenses = (
+        await db.scalars(
+            select(Expense)
+            .options(selectinload(Expense.category))
+            .where(Expense.trip_id == trip.id, Expense.tenant_id == user.tenant_id)
+        )
+    ).all()
+
+    all_categories = (
+        await db.scalars(select(ExpenseCategory).where(ExpenseCategory.tenant_id == user.tenant_id))
+    ).all()
+    cat_map = {c.id: c.name for c in all_categories}
+
+    totals_by_cat, total_amount = _compute_aggregates(list(expenses), cat_map)
+    now = datetime.now(timezone.utc)
+
+    summary = TripSummary(
+        total=total_amount,
+        expense_count=len(expenses),
+        totals_by_category=totals_by_cat,
+        closed_at=now,
+    )
+
+    await db.commit()
+    await db.refresh(trip)
+
+    # S4-07: Disparar notificação ao Admin
+    violations_count = sum(1 for e in expenses if e.policy_status in ("alerta", "violacao"))
+    NotifyAdminTripClosedUseCase().execute(
+        tenant_id=str(user.tenant_id),
+        trip_data={
+            "id": str(trip.id),
+            "origin_city": trip.origin_city,
+            "totals_by_category": [
+                {"category_name": tc.category_name, "total": float(tc.total)}
+                for tc in totals_by_cat
+            ],
+            "total_general": float(total_amount),
+            "violations_count": violations_count,
+        },
+        user_name=getattr(user, "email", str(user.id)),
+    )
+
+    return TripCloseResponse(
+        id=trip.id,
+        tenant_id=trip.tenant_id,
+        user_id=trip.user_id,
+        origin_city=trip.origin_city,
+        start_date=trip.start_date,
+        end_date=trip.end_date,
+        status=trip.status,
+        created_at=trip.created_at,
+        summary=summary,
+    )
+
+
+# =============================================================================
+# S4-04: Registro de Despesas
+# =============================================================================
+
+async def _evaluate_policy(
+    tenant_id: UUID,
+    trip_id: UUID,
+    category_id: UUID,
+    category_name: str,
+    amount: Decimal,
+    expense_date: date,
+    has_receipt: bool,
+    db: AsyncSession,
+    exclude_expense_id: UUID | None = None,
+) -> tuple[str, list[str]]:
+    policy = await db.scalar(
+        select(ReimbursementPolicy)
+        .options(selectinload(ReimbursementPolicy.rules))
+        .where(
+            ReimbursementPolicy.tenant_id == tenant_id,
+            ReimbursementPolicy.ativa.is_(True),
+        )
+    )
+    if not policy or not policy.rules:
+        return "conforme", []
+
+    other_expenses_query = select(Expense).options(selectinload(Expense.category)).where(
+        Expense.trip_id == trip_id,
+        Expense.tenant_id == tenant_id,
+    )
+    if exclude_expense_id is not None:
+        other_expenses_query = other_expenses_query.where(Expense.id != exclude_expense_id)
+
+    other_expenses = (await db.scalars(other_expenses_query)).all()
+
+    rule_inputs = []
+    for r in policy.rules:
+        try:
+            rule_inputs.append(RuleInput(category_id=r.category_id, tipo=RuleType(r.tipo.value), valor=r.valor))
+        except ValueError:
+            continue
+
+    curr_input = ExpenseInput(
+        category_id=category_id,
+        category_name=category_name,
+        amount=amount,
+        expense_date=expense_date,
+        has_receipt=has_receipt,
+    )
+    other_inputs = [
+        ExpenseInput(
+            category_id=e.category_id,
+            category_name=e.category.name if e.category else "",
+            amount=e.amount,
+            expense_date=e.expense_date,
+            has_receipt=e.has_receipt,
+        )
+        for e in other_expenses
+    ]
+
+    res = evaluate(curr_input, other_inputs, PolicyInput(tuple(rule_inputs)))
+    return res.status.value, list(res.reasons)
+
+
+@router.post("/trips/{trip_id}/expenses", status_code=status.HTTP_201_CREATED, **ENDPOINT_DOCS["create_expense"])
+async def create_expense(
+    trip_id: UUID,
+    body: ExpenseCreate,
+    user: TenantUser,
+    db: Session,
+) -> ExpenseResponse:
+    trip = await db.scalar(
+        select(Trip).where(Trip.id == trip_id, Trip.tenant_id == user.tenant_id)
+    )
+    if trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+    if trip.status == TripStatus.encerrada:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
+
+    if body.expense_date < trip.start_date:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
+
+    category = await db.scalar(
+        select(ExpenseCategory).where(
+            ExpenseCategory.id == body.category_id,
+            ExpenseCategory.tenant_id == user.tenant_id,
+            ExpenseCategory.active.is_(True),
+        )
+    )
+    if category is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Categoria inválida ou inativa")
+
+    has_receipt = bool(body.object_key)
+    if body.object_key:
+        expected_prefix = f"{user.tenant_id}/receipts/"
+        if not body.object_key.startswith(expected_prefix):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Chave da nota não pertence ao tenant")
+
+        existing_receipt = await db.scalar(
+            select(Receipt).where(Receipt.tenant_id == user.tenant_id, Receipt.object_key == body.object_key)
+        )
+        if existing_receipt is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Comprovante já vinculado a outra despesa")
+
+    policy_status, policy_reasons = await _evaluate_policy(
+        tenant_id=user.tenant_id,
+        trip_id=trip.id,
+        category_id=category.id,
+        category_name=category.name,
+        amount=body.amount,
+        expense_date=body.expense_date,
+        has_receipt=has_receipt,
+        db=db,
+    )
+
+    expense = Expense(
+        id=uuid4(),
+        tenant_id=user.tenant_id,
+        trip_id=trip.id,
+        category_id=category.id,
+        amount=body.amount,
+        expense_date=body.expense_date,
+        status="registrada",
+        has_receipt=has_receipt,
+        policy_status=policy_status,
+        policy_reasons=policy_reasons,
+    )
+    db.add(expense)
+
+    receipt = None
+    if body.object_key:
+        receipt = Receipt(
+            id=uuid4(),
+            tenant_id=user.tenant_id,
+            expense_id=expense.id,
+            object_key=body.object_key,
+            ocr_status=ReceiptOcrStatus.pendente,
+        )
+        db.add(receipt)
+
+    await db.commit()
+    await db.refresh(expense)
+
+    return _to_expense_response(expense, receipt_override=receipt)
+
+
+# =============================================================================
+# S4-05: Editar e Excluir Despesas
+# =============================================================================
+
+@router.patch("/expenses/{expense_id}", status_code=status.HTTP_200_OK, **ENDPOINT_DOCS["update_expense"])
+async def update_expense(
+    expense_id: UUID,
+    body: ExpenseUpdate,
+    user: TenantUser,
+    db: Session,
+) -> ExpenseResponse:
+    expense = await db.scalar(
+        select(Expense)
+        .options(selectinload(Expense.receipt), selectinload(Expense.trip))
+        .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
+    )
+    if expense is None or expense.trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
+
+    if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
+
+    if expense.trip.status == TripStatus.encerrada:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
+
+    new_cat_id = body.category_id or expense.category_id
+    category = await db.scalar(
+        select(ExpenseCategory).where(
+            ExpenseCategory.id == new_cat_id,
+            ExpenseCategory.tenant_id == user.tenant_id,
+            ExpenseCategory.active.is_(True),
+        )
+    )
+    if category is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Categoria inválida ou inativa")
+
+    new_date = body.expense_date or expense.expense_date
+    if new_date < expense.trip.start_date:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
+
+    new_amount = body.amount if body.amount is not None else expense.amount
+
+    if body.object_key is not None:
+        expected_prefix = f"{user.tenant_id}/receipts/"
+        if not body.object_key.startswith(expected_prefix):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Chave da nota não pertence ao tenant")
+
+        existing_receipt = await db.scalar(
+            select(Receipt).where(
+                Receipt.tenant_id == user.tenant_id,
+                Receipt.object_key == body.object_key,
+                Receipt.expense_id != expense.id,
+            )
+        )
+        if existing_receipt is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Comprovante já vinculado a outra despesa")
+
+        if expense.receipt is not None:
+            expense.receipt.object_key = body.object_key
+        else:
+            receipt = Receipt(
+                id=uuid4(),
+                tenant_id=user.tenant_id,
+                expense_id=expense.id,
+                object_key=body.object_key,
+                ocr_status=ReceiptOcrStatus.pendente,
+            )
+            db.add(receipt)
+            expense.receipt = receipt
+        expense.has_receipt = True
+
+    policy_status, policy_reasons = await _evaluate_policy(
+        tenant_id=user.tenant_id,
+        trip_id=expense.trip_id,
+        category_id=category.id,
+        category_name=category.name,
+        amount=new_amount,
+        expense_date=new_date,
+        has_receipt=expense.has_receipt,
+        db=db,
+        exclude_expense_id=expense.id,
+    )
+
+    expense.category_id = new_cat_id
+    expense.amount = new_amount
+    expense.expense_date = new_date
+    expense.policy_status = policy_status
+    expense.policy_reasons = policy_reasons
+
+    current_receipt = expense.receipt
+    await db.commit()
+    await db.refresh(expense)
+
+    return _to_expense_response(expense, receipt_override=current_receipt)
+
+
+@router.delete("/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT, **ENDPOINT_DOCS["delete_expense"])
+async def delete_expense(
+    expense_id: UUID,
+    request: Request,
+    user: TenantUser,
+    db: Session,
+) -> Response:
+    expense = await db.scalar(
+        select(Expense)
+        .options(selectinload(Expense.receipt), selectinload(Expense.trip))
+        .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
+    )
+    if expense is None or expense.trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
+
+    if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
+
+    if expense.trip.status == TripStatus.encerrada:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
+
+    if expense.receipt is not None:
+        storage = getattr(request.app.state, "receipt_storage", None)
+        if storage is not None:
+            try:
+                storage.delete_receipt(expense.receipt.object_key)
+            except Exception:
+                pass
+        await db.delete(expense.receipt)
+
+    await db.delete(expense)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

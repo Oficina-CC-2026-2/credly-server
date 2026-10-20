@@ -22,6 +22,12 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
+    op.execute(
+        "DELETE FROM policy_rule WHERE category_id NOT IN (SELECT id FROM expense_category)"
+    )
+    op.execute(
+        "DELETE FROM reimbursement_policy WHERE id NOT IN (SELECT policy_id FROM policy_rule)"
+    )
     op.create_foreign_key(
         "policy_rule_category_id_fkey",
         "policy_rule",

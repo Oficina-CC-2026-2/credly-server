@@ -133,8 +133,9 @@ async def seed():
             (UUID("00000000-0000-0000-0000-000000000203"), tenant_b.id,
              "Colaborador B", "colaborador@empresab.com", UserRole.colaborador),
         )
+        seeded_users = {}
         for user_id, tenant_id, name, email, role in users:
-            await upsert_user(
+            seeded_users[email] = await upsert_user(
                 session,
                 user_id=user_id,
                 tenant_id=tenant_id,
@@ -150,7 +151,7 @@ async def seed():
             session,
             trip_id=UUID("40000000-0000-0000-0000-000000000001"),
             tenant_id=tenant_a.id,
-            user_id=UUID("00000000-0000-0000-0000-000000000103"),
+            user_id=seeded_users["colaborador@empresaa.com"].id,
             origin_city="São Paulo",
             start_date=date(2026, 10, 10),
             end_date=None,
@@ -160,7 +161,7 @@ async def seed():
             session,
             trip_id=UUID("40000000-0000-0000-0000-000000000002"),
             tenant_id=tenant_b.id,
-            user_id=UUID("00000000-0000-0000-0000-000000000203"),
+            user_id=seeded_users["colaborador@empresab.com"].id,
             origin_city="Belo Horizonte",
             start_date=date(2026, 9, 15),
             end_date=date(2026, 9, 18),
