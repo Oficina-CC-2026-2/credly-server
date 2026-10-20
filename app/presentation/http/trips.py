@@ -1,16 +1,18 @@
 """Endpoints do épico Viagens & Despesas (S4-02, S4-04, S4-05, S4-06, S4-07)."""
+import asyncio
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.application.notifications import NotifyAdminTripClosedUseCase
 from app.core.middleware.tenant_context import tenant_context
+from app.core.object_storage import ReceiptStorageError, S3ReceiptStorage
 from app.db.postgres.models import (
     Expense,
     ExpenseCategory,
@@ -30,6 +32,7 @@ from app.modules.policies.engine import (
     evaluate,
 )
 from app.presentation.http.dependencies import get_current_user
+from app.presentation.http.uploads import storage as receipt_storage
 from app.presentation.http.trip_schemas import (
     ENDPOINT_DOCS,
     CategoryTotal,
@@ -68,6 +71,7 @@ async def require_tenant_user(
 
 
 TenantUser = Annotated[AuthenticatedUser, Depends(require_tenant_user)]
+ReceiptStorage = Annotated[S3ReceiptStorage, Depends(receipt_storage)]
 
 router = APIRouter(tags=["Viagens e despesas"])
 
@@ -467,26 +471,49 @@ async def create_expense(
 # S4-05: Editar e Excluir Despesas
 # =============================================================================
 
+
+# =============================================================================
+# S4-05: Edição e exclusão de despesas
+# =============================================================================
+
+async def _own_expense_in_open_trip(
+    expense_id: UUID, user: AuthenticatedUser, db: AsyncSession
+) -> Expense:
+    """Só o dono edita ou exclui, e só com a viagem aberta (inclusive o Admin)."""
+    expense = await db.scalar(
+        select(Expense)
+        .options(selectinload(Expense.receipt), selectinload(Expense.trip))
+        .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
+    )
+    if expense is None or expense.trip is None or expense.trip.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
+    if expense.trip.status == TripStatus.encerrada:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
+    return expense
+
+
+async def _delete_from_storage(
+    storage: S3ReceiptStorage, tenant_id: UUID, object_key: str, db: AsyncSession
+) -> None:
+    try:
+        await asyncio.to_thread(storage.delete_receipt, tenant_id, object_key)
+    except ReceiptStorageError:
+        await db.rollback()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Não foi possível remover a nota agora. Tente novamente.",
+        ) from None
+
+
 @router.patch("/expenses/{expense_id}", status_code=status.HTTP_200_OK, **ENDPOINT_DOCS["update_expense"])
 async def update_expense(
     expense_id: UUID,
     body: ExpenseUpdate,
     user: TenantUser,
     db: Session,
+    storage: ReceiptStorage,
 ) -> ExpenseResponse:
-    expense = await db.scalar(
-        select(Expense)
-        .options(selectinload(Expense.receipt), selectinload(Expense.trip))
-        .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
-    )
-    if expense is None or expense.trip is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
-
-    if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
-
-    if expense.trip.status == TripStatus.encerrada:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
+    expense = await _own_expense_in_open_trip(expense_id, user, db)
 
     new_cat_id = body.category_id or expense.category_id
     category = await db.scalar(
@@ -504,6 +531,7 @@ async def update_expense(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
 
     new_amount = body.amount if body.amount is not None else expense.amount
+    replaced_key: str | None = None
 
     if body.object_key is not None:
         expected_prefix = f"{user.tenant_id}/receipts/"
@@ -521,6 +549,8 @@ async def update_expense(
             raise HTTPException(status.HTTP_409_CONFLICT, "Comprovante já vinculado a outra despesa")
 
         if expense.receipt is not None:
+            if expense.receipt.object_key != body.object_key:
+                replaced_key = expense.receipt.object_key
             expense.receipt.object_key = body.object_key
         else:
             receipt = Receipt(
@@ -553,6 +583,10 @@ async def update_expense(
     expense.policy_reasons = policy_reasons
 
     current_receipt = expense.receipt
+    if replaced_key is not None:
+        # A nota substituída sai do storage antes do commit: se falhar, nada muda.
+        await db.flush()
+        await _delete_from_storage(storage, user.tenant_id, replaced_key, db)
     await db.commit()
     await db.refresh(expense)
 
@@ -562,33 +596,19 @@ async def update_expense(
 @router.delete("/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT, **ENDPOINT_DOCS["delete_expense"])
 async def delete_expense(
     expense_id: UUID,
-    request: Request,
     user: TenantUser,
     db: Session,
+    storage: ReceiptStorage,
 ) -> Response:
-    expense = await db.scalar(
-        select(Expense)
-        .options(selectinload(Expense.receipt), selectinload(Expense.trip))
-        .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
-    )
-    if expense is None or expense.trip is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
-
-    if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
-
-    if expense.trip.status == TripStatus.encerrada:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
+    expense = await _own_expense_in_open_trip(expense_id, user, db)
+    object_key = expense.receipt.object_key if expense.receipt is not None else None
 
     if expense.receipt is not None:
-        storage = getattr(request.app.state, "receipt_storage", None)
-        if storage is not None:
-            try:
-                storage.delete_receipt(expense.receipt.object_key)
-            except Exception:
-                pass
         await db.delete(expense.receipt)
-
     await db.delete(expense)
+    await db.flush()
+    if object_key is not None:
+        # Remove do storage antes do commit: se o storage falhar, a despesa fica.
+        await _delete_from_storage(storage, user.tenant_id, object_key, db)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

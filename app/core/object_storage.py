@@ -5,7 +5,9 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import re
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
 
@@ -18,6 +20,10 @@ ALLOWED_RECEIPT_TYPES = {
 
 class InvalidReceiptUpload(ValueError):
     pass
+
+
+class ReceiptStorageError(RuntimeError):
+    """Object storage could not complete an operation (never carries the URL)."""
 
 
 @dataclass(frozen=True)
@@ -43,6 +49,7 @@ class S3ReceiptStorage:
         region: str = "us-east-1",
         expires_in: int = 300,
         max_size_bytes: int = 10 * 1024 * 1024,
+        timeout: float = 5.0,
     ) -> None:
         parsed = urlsplit(endpoint.rstrip("/"))
         if (
@@ -71,6 +78,7 @@ class S3ReceiptStorage:
         self.region = region
         self.expires_in = expires_in
         self.max_size_bytes = max_size_bytes
+        self.timeout = timeout
 
     def create_receipt_upload(
         self, tenant_id: UUID, *, content_type: str, size_bytes: int
@@ -93,6 +101,34 @@ class S3ReceiptStorage:
         )
 
     def create_receipt_read_url(self, tenant_id: UUID, object_key: str) -> PresignedRequest:
+        self._ensure_tenant_key(tenant_id, object_key)
+        return PresignedRequest(
+            url=self._presign("GET", object_key),
+            object_key=object_key,
+            expires_in=self.expires_in,
+            headers={},
+        )
+
+    def delete_receipt(self, tenant_id: UUID, object_key: str) -> None:
+        """Delete a receipt object (S4-05). A missing object counts as deleted."""
+        self._ensure_tenant_key(tenant_id, object_key)
+        status = self._send(Request(self._presign("DELETE", object_key), method="DELETE"))
+        if status == 404 or 200 <= status < 300:
+            return
+        raise ReceiptStorageError(f"Falha ao remover a nota (HTTP {status})")
+
+    def _send(self, request: Request) -> int:
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                return response.status
+        except HTTPError as exc:
+            return exc.code
+        except (URLError, OSError):
+            # The exception text may echo the presigned URL; never chain it.
+            raise ReceiptStorageError("Armazenamento de notas indisponível") from None
+
+    @staticmethod
+    def _ensure_tenant_key(tenant_id: UUID, object_key: str) -> None:
         expected_key = re.compile(
             rf"^{re.escape(str(tenant_id))}/receipts/"
             r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
@@ -100,12 +136,6 @@ class S3ReceiptStorage:
         )
         if expected_key.fullmatch(object_key) is None:
             raise InvalidReceiptUpload("Chave de nota inválida para este tenant")
-        return PresignedRequest(
-            url=self._presign("GET", object_key),
-            object_key=object_key,
-            expires_in=self.expires_in,
-            headers={},
-        )
 
     def _presign(
         self,

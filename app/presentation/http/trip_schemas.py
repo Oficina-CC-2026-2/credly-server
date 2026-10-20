@@ -276,6 +276,10 @@ EXPENSE_NOT_FOUND = _error(
 TRIP_CLOSED = _error(
     "A viagem está encerrada e não aceita alterações.", "Viagem encerrada"
 )
+STORAGE_UNAVAILABLE = _error(
+    "O armazenamento de notas falhou; nada foi alterado e o app pode tentar de novo.",
+    "Não foi possível remover a nota agora. Tente novamente.",
+)
 VALIDATION = {
     "description": "Corpo ou parâmetros inválidos (formato, valor ≤ 0, mais de 2 casas, "
     "data antes do início da viagem, campo desconhecido).",
@@ -330,13 +334,15 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     },
     "update_expense": {
         "summary": "Editar despesa",
-        "description": "Só o dono, com a viagem aberta. A política é reavaliada.",
+        "description": "Só o dono, com a viagem aberta. A política é reavaliada; trocar a "
+        "object_key remove a nota anterior do Object Storage.",
         "response_model": ExpenseResponse,
         "responses": {
             401: UNAUTHORIZED,
             403: TENANT_SUSPENDED,
             404: EXPENSE_NOT_FOUND,
             409: TRIP_CLOSED,
+            503: STORAGE_UNAVAILABLE,
             422: VALIDATION,
         },
     },
@@ -348,6 +354,7 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
             403: TENANT_SUSPENDED,
             404: EXPENSE_NOT_FOUND,
             409: TRIP_CLOSED,
+            503: STORAGE_UNAVAILABLE,
         },
     },
 }

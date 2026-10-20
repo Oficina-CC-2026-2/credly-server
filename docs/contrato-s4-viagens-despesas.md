@@ -13,8 +13,8 @@ Todas as rotas exigem `Authorization: Bearer <access_token>`. O `tenant_id` e o
 | `GET /trips?page=1&page_size=20` | S4-02 | 200 OK | 401, 403, 422 |
 | `GET /trips/{trip_id}` | S4-02 | 200 OK | 401, 403, 404 |
 | `POST /trips/{trip_id}/expenses` | S4-04 | 201 Created | 401, 403, 404, 409, 422 |
-| `PATCH /expenses/{expense_id}` | S4-05 | 200 OK | 401, 403, 404, 409, 422 |
-| `DELETE /expenses/{expense_id}` | S4-05 | 204 No Content | 401, 403, 404, 409 |
+| `PATCH /expenses/{expense_id}` | S4-05 | 200 OK | 401, 403, 404, 409, 422, 503 |
+| `DELETE /expenses/{expense_id}` | S4-05 | 204 No Content | 401, 403, 404, 409, 503 |
 | `PATCH /trips/{trip_id}/close` | S4-06 | 200 OK | 401, 403, 404, 409, 422 |
 | `POST /uploads/receipts` | S4-03 | 201 Created | 401, 403, 422 |
 | `POST /uploads/receipts/read` | S4-03 | 200 OK | 401, 403, 404 |
@@ -188,7 +188,7 @@ Resposta `201 Created`:
 
 ## Editar despesa — `PATCH /expenses/{expense_id}` (S4-05)
 
-Só o dono, com a viagem aberta. A política é reavaliada.
+Só o dono, com a viagem aberta. A política é reavaliada; trocar a object_key remove a nota anterior do Object Storage.
 
 Requisição:
 
@@ -228,6 +228,7 @@ Resposta `200 OK`:
 | 404 | Despesa não existe, é de outro tenant ou de outro colaborador. | Despesa não encontrada |
 | 409 | A viagem está encerrada e não aceita alterações. | Viagem encerrada |
 | 422 | Corpo ou parâmetros inválidos (formato, valor ≤ 0, mais de 2 casas, data antes do início da viagem, campo desconhecido). | lista de erros de validação |
+| 503 | O armazenamento de notas falhou; nada foi alterado e o app pode tentar de novo. | Não foi possível remover a nota agora. Tente novamente. |
 
 ## Excluir despesa — `DELETE /expenses/{expense_id}` (S4-05)
 
@@ -243,6 +244,7 @@ Sem corpo.
 | 403 | Tenant suspenso ou usuário sem tenant (Super Admin). | Tenant suspenso |
 | 404 | Despesa não existe, é de outro tenant ou de outro colaborador. | Despesa não encontrada |
 | 409 | A viagem está encerrada e não aceita alterações. | Viagem encerrada |
+| 503 | O armazenamento de notas falhou; nada foi alterado e o app pode tentar de novo. | Não foi possível remover a nota agora. Tente novamente. |
 
 ## Encerrar viagem — `PATCH /trips/{trip_id}/close` (S4-06)
 
