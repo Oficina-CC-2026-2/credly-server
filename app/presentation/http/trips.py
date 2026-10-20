@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -94,6 +95,7 @@ def _to_expense_response(exp: Expense, receipt_override: Receipt | None = None) 
         policy_reasons=exp.policy_reasons or [],
         ocr_status=ocr_st,
         receipt=rcpt,
+        idempotency_key=exp.idempotency_key,
     )
 
 
@@ -381,9 +383,11 @@ async def _evaluate_policy(
 async def create_expense(
     trip_id: UUID,
     body: ExpenseCreate,
+    response: Response,
     user: TenantUser,
     db: Session,
 ) -> ExpenseResponse:
+    operation_key = body.idempotency_key or uuid4()
     trip = await db.scalar(
         select(Trip).where(Trip.id == trip_id, Trip.tenant_id == user.tenant_id)
     )
@@ -392,6 +396,23 @@ async def create_expense(
 
     if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+    async def existing_idempotent_expense() -> Expense | None:
+        return await db.scalar(
+            select(Expense)
+            .options(selectinload(Expense.receipt))
+            .where(
+                Expense.tenant_id == user.tenant_id,
+                Expense.trip_id == trip.id,
+                Expense.idempotency_key == operation_key,
+            )
+        )
+
+    existing = await existing_idempotent_expense()
+    if existing is not None:
+        response.status_code = status.HTTP_200_OK
+        response.headers["Idempotency-Replayed"] = "true"
+        return _to_expense_response(existing)
 
     if trip.status == TripStatus.encerrada:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
@@ -443,6 +464,7 @@ async def create_expense(
         has_receipt=has_receipt,
         policy_status=policy_status,
         policy_reasons=policy_reasons,
+        idempotency_key=operation_key,
     )
     db.add(expense)
 
@@ -457,7 +479,18 @@ async def create_expense(
         )
         db.add(receipt)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        existing = await existing_idempotent_expense()
+        if existing is not None:
+            response.status_code = status.HTTP_200_OK
+            response.headers["Idempotency-Replayed"] = "true"
+            return _to_expense_response(existing)
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Não foi possível registrar a despesa"
+        ) from exc
     await db.refresh(expense)
 
     return _to_expense_response(expense, receipt_override=receipt)

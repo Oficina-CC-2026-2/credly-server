@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     object_storage_region: str = "us-east-1"
     receipt_url_ttl_seconds: int = Field(default=300, ge=1, le=900)
     receipt_max_size_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    cors_allowed_origins: str = "http://localhost:8081,http://127.0.0.1:8081"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_allowed_origins.split(",") if origin.strip()]
 
     @field_validator("jwt_secret")
     @classmethod

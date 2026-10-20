@@ -115,6 +115,7 @@ class ExpenseCreate(BaseModel):
         "category_id": FOOD_ID,
         "amount": "120.00",
         "expense_date": "2026-10-21",
+        "idempotency_key": "550e8400-e29b-41d4-a716-446655440000",
         "object_key": OBJECT_KEY,
         "has_receipt": True,
     }]})
@@ -122,6 +123,10 @@ class ExpenseCreate(BaseModel):
     category_id: UUID
     amount: Money
     expense_date: date
+    idempotency_key: UUID | None = Field(
+        default=None,
+        description="Identificador estável gerado pelo app para impedir duplicação no reenvio.",
+    )
     object_key: ObjectKey | None = Field(
         default=None,
         description="Chave devolvida por POST /uploads/receipts; omitir quando não há nota.",
@@ -172,6 +177,7 @@ class ExpenseResponse(BaseModel):
         "status": "registrada",
         "policy_status": "alerta",
         "policy_reasons": ["Alimentação: R$ 120,00 acima do limite de R$ 80,00"],
+        "idempotency_key": "550e8400-e29b-41d4-a716-446655440000",
         "ocr_status": "pendente",
         "receipt": ReceiptResponse.model_config["json_schema_extra"]["examples"][0],
     }]})
@@ -189,6 +195,7 @@ class ExpenseResponse(BaseModel):
         description="Cópia de receipt.ocr_status na raiz, lida pelo app mobile; null sem nota.",
     )
     receipt: ReceiptResponse | None
+    idempotency_key: UUID | None = None
 
 
 class TripDetailResponse(TripResponse):

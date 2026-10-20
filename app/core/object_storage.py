@@ -73,7 +73,12 @@ class S3ReceiptStorage:
         self.max_size_bytes = max_size_bytes
 
     def create_receipt_upload(
-        self, tenant_id: UUID, *, content_type: str, size_bytes: int
+        self,
+        tenant_id: UUID,
+        *,
+        content_type: str,
+        size_bytes: int,
+        object_id: UUID | None = None,
     ) -> PresignedRequest:
         normalized_type = content_type.strip().lower()
         extension = ALLOWED_RECEIPT_TYPES.get(normalized_type)
@@ -83,7 +88,7 @@ class S3ReceiptStorage:
             raise InvalidReceiptUpload(
                 f"O arquivo deve ter no máximo {self.max_size_bytes // (1024 * 1024)} MB"
             )
-        key = f"{tenant_id}/receipts/{uuid4()}.{extension}"
+        key = f"{tenant_id}/receipts/{object_id or uuid4()}.{extension}"
         headers = {"content-length": str(size_bytes), "content-type": normalized_type}
         return PresignedRequest(
             url=self._presign("PUT", key, headers=headers),
