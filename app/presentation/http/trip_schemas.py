@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.db.postgres.models import ReceiptOcrStatus, TripStatus
+from app.modules.expenses.ocr import OcrExtraction
 from app.presentation.http.auth import ErrorResponse
 
 
@@ -198,6 +199,58 @@ class ExpenseResponse(BaseModel):
     idempotency_key: UUID | None = None
 
 
+class ExpenseOcrResponse(BaseModel):
+    """Dados atuais da despesa e sugestões normalizadas, quando disponíveis."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [
+        {
+            "expense_id": EXPENSE_ID,
+            "amount": "120.00",
+            "category_id": FOOD_ID,
+            "expense_date": "2026-10-21",
+            "status": "validado",
+            "ocr_status": "concluido",
+            "extraction": {
+                "amount": "120.00",
+                "category_id": FOOD_ID,
+                "expense_date": "2026-10-21",
+                "confidence": "0.98",
+            },
+        },
+        {
+            "expense_id": EXPENSE_ID,
+            "amount": "75.50",
+            "category_id": LODGING_ID,
+            "expense_date": "2026-10-21",
+            "status": "revisar",
+            "ocr_status": "concluido",
+            "extraction": {
+                "amount": "120.00",
+                "category_id": FOOD_ID,
+                "expense_date": None,
+                "confidence": "0.45",
+            },
+        },
+        {
+            "expense_id": EXPENSE_ID,
+            "amount": "75.50",
+            "category_id": LODGING_ID,
+            "expense_date": "2026-10-21",
+            "status": "registrada",
+            "ocr_status": "pendente",
+            "extraction": None,
+        },
+    ]})
+
+    expense_id: UUID
+    amount: Decimal
+    category_id: UUID
+    expense_date: date
+    status: str
+    ocr_status: ReceiptOcrStatus | None
+    extraction: OcrExtraction | None
+
+
 class TripDetailResponse(TripResponse):
     """Viagem com despesas e total parcial por categoria (S4-02)."""
 
@@ -333,6 +386,22 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
             404: TRIP_NOT_FOUND,
             409: TRIP_CLOSED,
             422: VALIDATION,
+        },
+    },
+    "get_expense_ocr": {
+        "summary": "Consultar resultado do OCR de uma despesa",
+        "description": (
+            "Disponível ao colaborador dono da despesa e ao Admin do tenant. "
+            "Os campos na raiz são os dados persistidos; extraction contém as sugestões do OCR. "
+            "Sem resultado vinculado, extraction é null. Texto bruto, resposta bruta do LLM e "
+            "referência interna do MongoDB não são retornados."
+        ),
+        "response_model": ExpenseOcrResponse,
+        "responses": {
+            401: UNAUTHORIZED,
+            403: _error("Usuário sem tenant ou papel sem acesso.", "Perfil sem acesso ao OCR"),
+            404: EXPENSE_NOT_FOUND,
+            503: _error("Resultado vinculado indisponível.", "Resultado do OCR indisponível"),
         },
     },
     "update_expense": {

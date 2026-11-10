@@ -5,13 +5,19 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.application.notifications import NotifyAdminTripClosedUseCase
 from app.core.middleware.tenant_context import tenant_context
+from app.db.mongo.collections import (
+    MongoReceiptOcrCollection,
+    OcrStorageUnavailable,
+    get_receipt_ocr_collection,
+)
 from app.db.postgres.models import (
     Expense,
     ExpenseCategory,
@@ -23,6 +29,7 @@ from app.db.postgres.models import (
 )
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
+from app.modules.expenses.ocr import OcrExtraction
 from app.modules.policies.engine import (
     ExpenseInput,
     PolicyInput,
@@ -35,6 +42,7 @@ from app.presentation.http.trip_schemas import (
     ENDPOINT_DOCS,
     CategoryTotal,
     ExpenseCreate,
+    ExpenseOcrResponse,
     ExpenseResponse,
     ExpenseUpdate,
     ReceiptResponse,
@@ -225,6 +233,59 @@ async def get_trip(
         expenses=[_to_expense_response(e) for e in expenses],
         totals_by_category=totals_by_cat,
         total=total_amount,
+    )
+
+
+def receipt_ocr_collection(request: Request) -> MongoReceiptOcrCollection:
+    return get_receipt_ocr_collection(request.app.state.settings)
+
+
+@router.get("/expenses/{expense_id}/ocr", **ENDPOINT_DOCS["get_expense_ocr"])
+async def get_expense_ocr(
+    expense_id: UUID,
+    user: TenantUser,
+    db: Session,
+    collection: Annotated[MongoReceiptOcrCollection, Depends(receipt_ocr_collection)],
+) -> ExpenseOcrResponse:
+    query = (
+        select(Expense)
+        .join(Expense.trip)
+        .options(joinedload(Expense.receipt))
+        .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
+    )
+    if user.role == "colaborador":
+        query = query.where(Trip.user_id == user.id)
+    elif user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Perfil sem acesso ao OCR")
+    expense = await db.scalar(query)
+    if expense is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
+
+    receipt = expense.receipt
+    extraction = None
+    if receipt is not None and receipt.mongo_ref_id is not None:
+        try:
+            document = await collection.find_extraction(
+                reference=receipt.mongo_ref_id,
+                tenant_id=expense.tenant_id,
+                expense_id=expense.id,
+                receipt_id=receipt.id,
+                object_key=receipt.object_key,
+            )
+            extraction = OcrExtraction.model_validate(document)
+        except (OcrStorageUnavailable, ValidationError):
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "Resultado do OCR indisponível"
+            ) from None
+
+    return ExpenseOcrResponse(
+        expense_id=expense.id,
+        amount=expense.amount,
+        category_id=expense.category_id,
+        expense_date=expense.expense_date,
+        status=expense.status,
+        ocr_status=receipt.ocr_status if receipt is not None else None,
+        extraction=extraction,
     )
 
 
@@ -511,6 +572,7 @@ async def update_expense(
         select(Expense)
         .options(selectinload(Expense.receipt), selectinload(Expense.trip))
         .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
+        .with_for_update(of=Expense)
     )
     if expense is None or expense.trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
@@ -554,7 +616,12 @@ async def update_expense(
             raise HTTPException(status.HTTP_409_CONFLICT, "Comprovante já vinculado a outra despesa")
 
         if expense.receipt is not None:
-            expense.receipt.object_key = body.object_key
+            if expense.receipt.object_key != body.object_key:
+                expense.receipt.object_key = body.object_key
+                expense.receipt.mongo_ref_id = None
+                expense.receipt.ocr_status = ReceiptOcrStatus.pendente
+                if expense.status in ("validado", "revisar"):
+                    expense.status = "registrada"
         else:
             receipt = Receipt(
                 id=uuid4(),

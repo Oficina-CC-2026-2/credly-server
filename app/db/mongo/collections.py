@@ -1,7 +1,13 @@
+import asyncio
+import re
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from hashlib import sha256
 from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
+
+from pymongo import ReturnDocument
+from pymongo.errors import PyMongoError
 
 from app.infrastructure.settings import Settings, get_settings
 
@@ -147,11 +153,124 @@ def get_policy_audit_collection(settings: Settings | None = None) -> PolicyAudit
     if app_settings.environment == "test":
         return _test_audit_collection
 
+    return MongoPolicyAuditCollection(_mongo_database(app_settings)["policy_audit"])
+
+
+def _mongo_database(settings: Settings) -> Any:
     from motor.motor_asyncio import AsyncIOMotorClient
 
-    mongo_url = app_settings.mongo_url.get_secret_value()
+    mongo_url = settings.mongo_url.get_secret_value()
     client = _mongo_clients.get(mongo_url)
     if client is None:
         client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=2000)
         _mongo_clients[mongo_url] = client
-    return MongoPolicyAuditCollection(client[app_settings.mongo_db]["policy_audit"])
+    return client[settings.mongo_db]
+
+
+_CPF = re.compile(r"(?<!\d)\d{3}[.\s]?\d{3}[.\s]?\d{3}[-\s]?\d{2}(?!\d)")
+
+
+def _redact_cpf(value: Any) -> Any:
+    if isinstance(value, str):
+        return _CPF.sub("[CPF REDIGIDO]", value)
+    if isinstance(value, dict):
+        return {
+            _redact_cpf(key): "[CPF REDIGIDO]" if key.casefold() == "cpf" else _redact_cpf(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_cpf(item) for item in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        digits = str(int(value)) if isinstance(value, int) or value.is_integer() else str(value)
+        return "[CPF REDIGIDO]" if _CPF.fullmatch(digits) else value
+    return value
+
+
+class OcrStorageUnavailable(Exception):
+    """A gravação ou leitura do resultado do OCR não pôde ser confirmada."""
+
+
+class MongoReceiptOcrCollection:
+    def __init__(self, collection: Any) -> None:
+        self.collection = collection
+
+    async def record(
+        self,
+        *,
+        tenant_id: UUID,
+        expense_id: UUID,
+        receipt_id: UUID,
+        object_key: str,
+        ocr_text: str,
+        llm_response: dict[str, Any],
+        extraction: dict[str, Any],
+        minimum_confidence: Decimal,
+        expense_snapshot: dict[str, str],
+    ) -> dict[str, Any]:
+        # A mesma nota/chave sempre reutiliza o primeiro resultado persistido.
+        # Assim, reentrega após rollback no Postgres reaplica os dados canônicos.
+        identity = f"{tenant_id}/{receipt_id}/{object_key}"
+        reference = sha256(identity.encode()).hexdigest()
+        scope = {
+            "_id": reference,
+            "tenant_id": str(tenant_id),
+            "expense_id": str(expense_id),
+            "receipt_id": str(receipt_id),
+            "object_key": object_key,
+        }
+        document = {
+            **scope,
+            "ocr_text": _redact_cpf(ocr_text),
+            "llm_response": _redact_cpf(llm_response),
+            "extraction": extraction,
+            "minimum_confidence": str(minimum_confidence),
+            "expense_snapshot": expense_snapshot,
+            "created_at": datetime.now(timezone.utc),
+        }
+        try:
+            return await asyncio.wait_for(
+                self.collection.find_one_and_update(
+                    scope,
+                    {"$setOnInsert": document},
+                    upsert=True,
+                    return_document=ReturnDocument.AFTER,
+                    projection={"extraction": 1, "minimum_confidence": 1, "expense_snapshot": 1},
+                ),
+                timeout=5,
+            )
+        except (PyMongoError, TimeoutError):
+            raise OcrStorageUnavailable() from None
+
+    async def find_extraction(
+        self,
+        *,
+        reference: str,
+        tenant_id: UUID,
+        expense_id: UUID,
+        receipt_id: UUID,
+        object_key: str,
+    ) -> dict[str, Any]:
+        try:
+            document = await asyncio.wait_for(
+                self.collection.find_one(
+                    {
+                        "_id": reference,
+                        "tenant_id": str(tenant_id),
+                        "expense_id": str(expense_id),
+                        "receipt_id": str(receipt_id),
+                        "object_key": object_key,
+                    },
+                    projection={"_id": 0, "extraction": 1},
+                ),
+                timeout=5,
+            )
+        except (PyMongoError, TimeoutError):
+            raise OcrStorageUnavailable() from None
+        if document is None or "extraction" not in document:
+            raise OcrStorageUnavailable()
+        return document["extraction"]
+
+
+def get_receipt_ocr_collection(settings: Settings | None = None) -> MongoReceiptOcrCollection:
+    database = _mongo_database(settings or get_settings())
+    return MongoReceiptOcrCollection(database["receipt_ocr_results"])
