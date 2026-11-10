@@ -168,6 +168,20 @@ class ExpenseUpdate(BaseModel):
         return data
 
 
+class ExpenseOcrCorrectionInput(BaseModel):
+    """Valores finais confirmados pelo colaborador ou Admin."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "amount": "148.90",
+        "category_id": FOOD_ID,
+        "expense_date": "2026-10-21",
+    }]})
+
+    amount: Money
+    category_id: UUID
+    expense_date: date
+
+
 class ExpenseResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
         "id": EXPENSE_ID,
@@ -402,6 +416,23 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
             403: _error("Usuário sem tenant ou papel sem acesso.", "Perfil sem acesso ao OCR"),
             404: EXPENSE_NOT_FOUND,
             503: _error("Resultado vinculado indisponível.", "Resultado do OCR indisponível"),
+        },
+    },
+    "correct_expense_ocr": {
+        "summary": "Corrigir despesa em revisão após OCR",
+        "description": (
+            "Confirma valor, categoria e data finais de uma despesa em revisar e muda seu status "
+            "para validado. Permitido ao colaborador dono da viagem ou ao Admin do tenant "
+            "enquanto a viagem estiver aberta. Se os valores mudarem, invalida a avaliação "
+            "de política anterior. A correção e a autoria são gravadas na mesma transação."
+        ),
+        "response_model": ExpenseResponse,
+        "responses": {
+            401: UNAUTHORIZED,
+            403: _error("Usuário sem tenant ou papel sem acesso.", "Perfil sem acesso ao OCR"),
+            404: EXPENSE_NOT_FOUND,
+            409: _error("A viagem não está aberta ou a despesa não está em revisão.", "Despesa não está em revisão"),
+            422: VALIDATION,
         },
     },
     "update_expense": {
