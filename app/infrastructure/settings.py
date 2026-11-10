@@ -61,6 +61,13 @@ class Settings(BaseSettings):
             return self.database_url.get_secret_value().replace("postgresql+asyncpg://", "postgresql://", 1)
         return f"postgresql://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
 
+    llm_base_url: str = "http://localhost:11434/v1"
+    llm_api_key: str = ""
+    llm_model: str = "llama3.1:8b"
+    llm_timeout_seconds: float = 20.0
+    llm_use_response_format: bool = True
+    ocr_confidence_threshold: float = 0.85
+
     model_config = SettingsConfigDict(
         env_file=".env", env_prefix="CREDLY_", extra="ignore", hide_input_in_errors=True, populate_by_name=True,
     )
