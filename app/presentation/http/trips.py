@@ -249,15 +249,12 @@ async def close_trip(
     if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
-    if trip.status == TripStatus.encerrada:
+    if trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
 
     end_date = body.end_date or date.today()
     if end_date < trip.start_date:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data de término anterior ao início da viagem")
-
-    trip.status = TripStatus.encerrada
-    trip.end_date = end_date
 
     expenses = (
         await db.scalars(
@@ -266,6 +263,19 @@ async def close_trip(
             .where(Expense.trip_id == trip.id, Expense.tenant_id == user.tenant_id)
         )
     ).all()
+
+    blocked_expense = next(
+        (expense for expense in expenses if expense.status in {"processando", "revisar"}),
+        None,
+    )
+    if blocked_expense is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Existem despesas em processamento ou revisão",
+        )
+
+    trip.status = TripStatus.aguardando_aprovacao
+    trip.end_date = end_date
 
     all_categories = (
         await db.scalars(select(ExpenseCategory).where(ExpenseCategory.tenant_id == user.tenant_id))
@@ -414,7 +424,7 @@ async def create_expense(
         response.headers["Idempotency-Replayed"] = "true"
         return _to_expense_response(existing)
 
-    if trip.status == TripStatus.encerrada:
+    if trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
 
     if body.expense_date < trip.start_date:
@@ -518,7 +528,7 @@ async def update_expense(
     if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
-    if expense.trip.status == TripStatus.encerrada:
+    if expense.trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
 
     new_cat_id = body.category_id or expense.category_id
@@ -610,7 +620,7 @@ async def delete_expense(
     if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
-    if expense.trip.status == TripStatus.encerrada:
+    if expense.trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
 
     if expense.receipt is not None:
