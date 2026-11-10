@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     receipt_url_ttl_seconds: int = Field(default=300, ge=1, le=900)
     receipt_max_size_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
     cors_allowed_origins: str = "http://localhost:8081,http://127.0.0.1:8081"
+    security_hsts_enabled: bool = False
 
     @property
     def cors_origins(self) -> list[str]:

@@ -24,7 +24,7 @@ from app.presentation.http.sprint3 import tenants, categories, onboarding
 from app.presentation.http.uploads import router as uploads_router
 from app.presentation.http.trips import router as trips_router
 from app.core.object_storage import S3ReceiptStorage
-
+from app.core.middleware.security_headers import SecurityHeadersMiddleware
 
 def build_login(settings: Settings, sessions: async_sessionmaker | None,
                 limiter: LoginRateLimiter) -> Login | None:
@@ -89,6 +89,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None if production else "/redoc",
         openapi_url=None if production else "/openapi.json",
     )
+
+    application.add_middleware(
+        SecurityHeadersMiddleware,
+        hsts_enabled=app_settings.security_hsts_enabled,
+    )
+
     application.add_middleware(
         CORSMiddleware,
         allow_origins=app_settings.cors_origins,
