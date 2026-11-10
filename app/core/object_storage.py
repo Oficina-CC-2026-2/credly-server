@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import re
 from urllib.parse import quote, urlencode, urlsplit
+import urllib.request
 from uuid import UUID, uuid4
 
 
@@ -111,6 +112,15 @@ class S3ReceiptStorage:
             expires_in=self.expires_in,
             headers={},
         )
+
+    def download_receipt(self, tenant_id: UUID, object_key: str, timeout: float = 10.0) -> bytes:
+        expected_prefix = f"{tenant_id}/receipts/"
+        if not object_key.startswith(expected_prefix) or ".." in object_key:
+            raise InvalidReceiptUpload("Chave de nota inválida para este tenant")
+        read_url = self._presign("GET", object_key)
+        req = urllib.request.Request(read_url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            return response.read()
 
     def _presign(
         self,

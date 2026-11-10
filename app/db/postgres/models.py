@@ -26,6 +26,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 from sqlalchemy.sql import func
 
 
+
 class Base(DeclarativeBase):
     pass
 
@@ -62,6 +63,7 @@ class ReceiptOcrStatus(str, enum.Enum):
     processando = "processando"
     concluido = "concluido"
     falhou = "falhou"
+    erro = "erro"
 
 
 class Tenant(Base):
