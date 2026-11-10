@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     mongo_url: SecretStr = SecretStr("mongodb://localhost:27017")
     mongo_db: str = "credly"
     object_storage_endpoint: str = "http://localhost:9000"
+    object_storage_internal_endpoint: str | None = None
     object_storage_access_key: str = "credly-minio"
     object_storage_secret_key: SecretStr = SecretStr("credly-minio-development")
     object_storage_bucket: str = "credly-receipts"
