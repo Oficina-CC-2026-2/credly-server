@@ -5,8 +5,6 @@ import time
 from decimal import Decimal, InvalidOperation
 from typing import Any, List, Optional, Protocol
 
-from pydantic import BaseModel, ValidationError, field_validator
-
 from app.domain.entities.ocr_validation import (
     CategoryOption,
     FieldConfidence,
@@ -32,8 +30,11 @@ def _parse_amount_value(raw: Any) -> Optional[float]:
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
-        val = float(raw)
-        return val if math.isfinite(val) else None
+        try:
+            value = float(raw)
+        except OverflowError:
+            return None
+        return value if math.isfinite(value) else None
     if isinstance(raw, str):
         cleaned = re.sub(r"[R$\s]", "", raw.strip())
         if not cleaned:
@@ -46,41 +47,26 @@ def _parse_amount_value(raw: Any) -> Optional[float]:
         elif "," in cleaned:
             cleaned = cleaned.replace(",", ".")
         try:
-            return float(Decimal(cleaned))
-        except InvalidOperation:
+            value = float(Decimal(cleaned))
+        except (InvalidOperation, ValueError, OverflowError):
             return None
+        return value if math.isfinite(value) else None
     return None
 
 
-class _LLMConfidenceSchema(BaseModel):
-    valor: float = 0.0
-    data: float = 0.0
-    cnpj_emissor: float = 0.0
-    categoria_sugerida: float = 0.0
-
-    @field_validator("valor", "data", "cnpj_emissor", "categoria_sugerida", mode="before")
-    @classmethod
-    def _coerce_score(cls, v: Any) -> float:
-        if v is None:
-            return 0.0
-        try:
-            score = float(v)
-        except (TypeError, ValueError):
-            return 0.0
-        return max(0.0, min(1.0, score)) if math.isfinite(score) else 0.0
+def _parse_score(raw: Any) -> float:
+    try:
+        score = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return max(0.0, min(1.0, score)) if math.isfinite(score) else 0.0
 
 
-class _LLMExtractionSchema(BaseModel):
-    valor: Optional[float] = None
-    data: Optional[str] = None
-    cnpj_emissor: Optional[str] = None
-    categoria_sugerida: Optional[str] = None
-    confianca_campos: _LLMConfidenceSchema = _LLMConfidenceSchema()
-
-    @field_validator("valor", mode="before")
-    @classmethod
-    def _coerce_valor(cls, v: Any) -> Optional[float]:
-        return _parse_amount_value(v)
+def _optional_text(payload: dict[str, Any], field: str) -> Optional[str]:
+    value = payload.get(field)
+    if value is not None and not isinstance(value, str):
+        raise ValueError("Campo textual inválido na resposta do LLM")
+    return value
 
 
 def build_system_prompt(available_categories: List[CategoryOption]) -> str:
@@ -138,8 +124,13 @@ class ExtractReceiptOcrUseCase:
             raw_payload = json.loads(strip_json_markdown(raw_response))
             if not isinstance(raw_payload, dict):
                 raise ValueError("Resposta do LLM não é um objeto JSON")
-            parsed = _LLMExtractionSchema.model_validate(raw_payload)
-        except (json.JSONDecodeError, ValidationError, ValueError):
+            scores = raw_payload.get("confianca_campos", {})
+            if not isinstance(scores, dict):
+                raise ValueError("Confiança do LLM deve ser um objeto JSON")
+            date_str = _optional_text(raw_payload, "data")
+            issuer_cnpj = _optional_text(raw_payload, "cnpj_emissor")
+            suggested_category = _optional_text(raw_payload, "categoria_sugerida")
+        except ValueError:
             return OcrExtractionResult(
                 amount=None,
                 expense_date=None,
@@ -157,15 +148,15 @@ class ExtractReceiptOcrUseCase:
             )
 
         return validate_and_calibrate_extraction(
-            amount=parsed.valor,
-            date_str=parsed.data,
-            issuer_cnpj=parsed.cnpj_emissor,
-            suggested_category=parsed.categoria_sugerida,
+            amount=_parse_amount_value(raw_payload.get("valor")),
+            date_str=date_str,
+            issuer_cnpj=issuer_cnpj,
+            suggested_category=suggested_category,
             field_confidence=FieldConfidence(
-                amount=parsed.confianca_campos.valor,
-                expense_date=parsed.confianca_campos.data,
-                issuer_cnpj=parsed.confianca_campos.cnpj_emissor,
-                category=parsed.confianca_campos.categoria_sugerida,
+                amount=_parse_score(scores.get("valor")),
+                expense_date=_parse_score(scores.get("data")),
+                issuer_cnpj=_parse_score(scores.get("cnpj_emissor")),
+                category=_parse_score(scores.get("categoria_sugerida")),
             ),
             available_categories=available_categories,
             sanitized_ocr_text=sanitized_text,

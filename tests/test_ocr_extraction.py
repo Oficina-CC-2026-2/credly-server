@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from app.application.use_cases.ocr_extraction import ExtractReceiptOcrUseCase
 from app.domain.entities.ocr_validation import CategoryOption, OcrStatus
 
@@ -87,3 +89,19 @@ def test_broken_llm_json_falls_back_to_review_without_raising():
     assert result.ocr_status == OcrStatus.REVISAR.value
     assert result.overall_confidence == 0.0
     assert "json_llm_invalido" in result.alerts
+
+
+@pytest.mark.parametrize("payload", [
+    {"confianca_campos": []},
+    {"data": 20261108},
+    {"cnpj_emissor": {"value": "invalido"}},
+    {"categoria_sugerida": ["Alimentação"]},
+])
+def test_json_with_invalid_field_types_goes_to_review(payload):
+    use_case = ExtractReceiptOcrUseCase(llm_provider=_MockLLMProvider(json.dumps(payload)))
+
+    result = use_case.execute(raw_ocr_text="texto de teste", available_categories=CATEGORIES)
+
+    assert result.ocr_status == OcrStatus.REVISAR.value
+    assert result.overall_confidence == 0.0
+    assert result.alerts == ["json_llm_invalido"]
