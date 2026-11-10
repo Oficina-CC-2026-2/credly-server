@@ -306,7 +306,7 @@ class TripCloseResponse(TripResponse):
     model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
         **TripResponse.model_config["json_schema_extra"]["examples"][0],
         "end_date": "2026-10-24",
-        "status": "encerrada",
+        "status": "aguardando_aprovacao",
         "summary": TripSummary.model_config["json_schema_extra"]["examples"][0],
     }]})
 
@@ -364,8 +364,8 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     },
     "close_trip": {
         "summary": "Encerrar viagem",
-        "description": "Muda o status para `encerrada`, grava end_date e salva o resumo "
-        "consolidado por categoria. Viagem encerrada não aceita novas despesas.",
+        "description": "Envia a viagem para `aguardando_aprovacao`, grava end_date e salva "
+        "o resumo consolidado. Despesas em processamento ou revisão impedem o envio.",
         "response_model": TripCloseResponse,
         "responses": {
             401: UNAUTHORIZED,
