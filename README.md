@@ -296,6 +296,10 @@ upload. O backend obtém tenant e colaborador exclusivamente do JWT, valida que
 a viagem pertence ao usuário, exige viagem aberta e usa categorias ativas do
 tenant. A resposta da despesa contém o resultado real do motor de políticas.
 
+### Resultado de OCR — S5-03
+
+O [contrato de persistência e leitura](docs/s5-03-ocr-persistence.md) documenta a integração com o worker, os estados e a consulta autenticada `GET /expenses/{expense_id}/ocr`.
+
 ### Rotas de sistema
 
 | Método | Rota | Autenticação | Resultado |
