@@ -300,6 +300,14 @@ tenant. A resposta da despesa contém o resultado real do motor de políticas.
 
 O [contrato de persistência e leitura](docs/s5-03-ocr-persistence.md) documenta a integração com o worker, os estados e a consulta autenticada `GET /expenses/{expense_id}/ocr`.
 
+### Aprovação de viagens e despesas
+
+Ao encerrar uma viagem, a API muda seu estado para `aguardando_aprovacao`, desde
+que nenhuma despesa esteja em `processando` ou `revisar`. Usuários `admin` do
+mesmo tenant decidem por viagem ou despesa nas rotas `/approve` e `/reject`.
+Rejeições exigem motivo, e o gestor não pode decidir a própria viagem. Cada
+decisão registra no MongoDB quem decidiu, quando, o estado anterior e o novo.
+
 ### Rotas de sistema
 
 | Método | Rota | Autenticação | Resultado |

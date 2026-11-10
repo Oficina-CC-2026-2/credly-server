@@ -313,6 +313,17 @@ class TripCloseResponse(TripResponse):
     summary: TripSummary
 
 
+class RejectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "reason": "Despesa sem comprovante válido",
+    }]})
+
+    reason: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
+    ]
+
+
 def _error(description: str, detail: str) -> dict[str, Any]:
     return {
         "model": ErrorResponse,
