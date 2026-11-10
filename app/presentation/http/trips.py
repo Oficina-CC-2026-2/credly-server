@@ -12,6 +12,10 @@ from sqlalchemy.orm import selectinload
 
 from app.application.notifications import NotifyAdminTripClosedUseCase
 from app.core.middleware.tenant_context import tenant_context
+from app.db.mongo.collections import (
+    ApprovalAuditCollection,
+    get_approval_audit_collection,
+)
 from app.db.postgres.models import (
     Expense,
     ExpenseCategory,
@@ -38,6 +42,7 @@ from app.presentation.http.trip_schemas import (
     ExpenseResponse,
     ExpenseUpdate,
     ReceiptResponse,
+    RejectionRequest,
     TripClose,
     TripCloseResponse,
     TripCreate,
@@ -70,7 +75,41 @@ async def require_tenant_user(
 
 TenantUser = Annotated[AuthenticatedUser, Depends(require_tenant_user)]
 
+
+async def require_approver(user: TenantUser) -> AuthenticatedUser:
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Apenas gestores podem decidir")
+    return user
+
+
+def get_approval_audit_collection_dep() -> ApprovalAuditCollection:
+    return get_approval_audit_collection()
+
+
+Approver = Annotated[AuthenticatedUser, Depends(require_approver)]
+ApprovalAudit = Annotated[
+    ApprovalAuditCollection, Depends(get_approval_audit_collection_dep)
+]
+
 router = APIRouter(tags=["Viagens e despesas"])
+
+
+def _trip_audit_snapshot(trip: Trip) -> dict[str, object]:
+    return {
+        "id": trip.id,
+        "user_id": trip.user_id,
+        "status": trip.status.value,
+        "end_date": trip.end_date,
+    }
+
+
+def _expense_audit_snapshot(expense: Expense) -> dict[str, object]:
+    return {
+        "id": expense.id,
+        "trip_id": expense.trip_id,
+        "status": expense.status,
+        "amount": expense.amount,
+    }
 
 
 def _to_expense_response(exp: Expense, receipt_override: Receipt | None = None) -> ExpenseResponse:
@@ -322,6 +361,187 @@ async def close_trip(
         status=trip.status,
         created_at=trip.created_at,
         summary=summary,
+    )
+
+
+# =============================================================================
+# S5-08: Aprovação e rejeição
+# =============================================================================
+
+async def _trip_for_decision(
+    trip_id: UUID,
+    user: AuthenticatedUser,
+    db: AsyncSession,
+) -> Trip:
+    trip = await db.scalar(
+        select(Trip)
+        .where(Trip.id == trip_id, Trip.tenant_id == user.tenant_id)
+        .with_for_update()
+    )
+    if trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    if trip.user_id == user.id:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "O gestor não pode decidir a própria viagem",
+        )
+    if trip.status != TripStatus.aguardando_aprovacao:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Viagem não está aguardando aprovação",
+        )
+    return trip
+
+
+async def _decide_trip(
+    trip_id: UUID,
+    decision: TripStatus,
+    reason: str | None,
+    user: AuthenticatedUser,
+    db: AsyncSession,
+    audit: ApprovalAuditCollection,
+) -> TripResponse:
+    trip = await _trip_for_decision(trip_id, user, db)
+    before = _trip_audit_snapshot(trip)
+    trip.status = decision
+    await db.flush()
+    after = _trip_audit_snapshot(trip)
+    await audit.record(
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        resource_type="trip",
+        resource_id=trip.id,
+        action="aprovacao" if decision == TripStatus.aprovada else "rejeicao",
+        reason=reason,
+        antes=before,
+        depois=after,
+    )
+    await db.commit()
+    await db.refresh(trip)
+    return TripResponse.model_validate(trip)
+
+
+@router.post(
+    "/trips/{trip_id}/approve",
+    response_model=TripResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Aprovar viagem",
+)
+async def approve_trip(
+    trip_id: UUID,
+    user: Approver,
+    db: Session,
+    audit: ApprovalAudit,
+) -> TripResponse:
+    return await _decide_trip(
+        trip_id, TripStatus.aprovada, None, user, db, audit
+    )
+
+
+@router.post(
+    "/trips/{trip_id}/reject",
+    response_model=TripResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Rejeitar viagem",
+)
+async def reject_trip(
+    trip_id: UUID,
+    body: RejectionRequest,
+    user: Approver,
+    db: Session,
+    audit: ApprovalAudit,
+) -> TripResponse:
+    return await _decide_trip(
+        trip_id, TripStatus.rejeitada, body.reason, user, db, audit
+    )
+
+
+async def _expense_for_decision(
+    expense_id: UUID,
+    user: AuthenticatedUser,
+    db: AsyncSession,
+) -> Expense:
+    expense = await db.scalar(
+        select(Expense)
+        .options(selectinload(Expense.trip), selectinload(Expense.receipt))
+        .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
+        .with_for_update()
+    )
+    if expense is None or expense.trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
+    if expense.trip.user_id == user.id:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "O gestor não pode decidir despesa da própria viagem",
+        )
+    if expense.trip.status != TripStatus.aguardando_aprovacao:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Viagem não está aguardando aprovação",
+        )
+    if expense.status in {"aprovada", "rejeitada"}:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Despesa já decidida")
+    return expense
+
+
+async def _decide_expense(
+    expense_id: UUID,
+    decision: str,
+    reason: str | None,
+    user: AuthenticatedUser,
+    db: AsyncSession,
+    audit: ApprovalAuditCollection,
+) -> ExpenseResponse:
+    expense = await _expense_for_decision(expense_id, user, db)
+    before = _expense_audit_snapshot(expense)
+    expense.status = decision
+    await db.flush()
+    after = _expense_audit_snapshot(expense)
+    await audit.record(
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        resource_type="expense",
+        resource_id=expense.id,
+        action="aprovacao" if decision == "aprovada" else "rejeicao",
+        reason=reason,
+        antes=before,
+        depois=after,
+    )
+    await db.commit()
+    await db.refresh(expense)
+    return _to_expense_response(expense)
+
+
+@router.post(
+    "/expenses/{expense_id}/approve",
+    response_model=ExpenseResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Aprovar despesa",
+)
+async def approve_expense(
+    expense_id: UUID,
+    user: Approver,
+    db: Session,
+    audit: ApprovalAudit,
+) -> ExpenseResponse:
+    return await _decide_expense(expense_id, "aprovada", None, user, db, audit)
+
+
+@router.post(
+    "/expenses/{expense_id}/reject",
+    response_model=ExpenseResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Rejeitar despesa",
+)
+async def reject_expense(
+    expense_id: UUID,
+    body: RejectionRequest,
+    user: Approver,
+    db: Session,
+    audit: ApprovalAudit,
+) -> ExpenseResponse:
+    return await _decide_expense(
+        expense_id, "rejeitada", body.reason, user, db, audit
     )
 
 

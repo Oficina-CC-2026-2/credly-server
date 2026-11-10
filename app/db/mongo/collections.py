@@ -137,8 +137,66 @@ class MongoPolicyAuditCollection:
         return docs
 
 
+@runtime_checkable
+class ApprovalAuditCollection(Protocol):
+    async def record(
+        self,
+        *,
+        user_id: UUID | str,
+        tenant_id: UUID | str,
+        resource_type: str,
+        resource_id: UUID | str,
+        action: str,
+        reason: str | None,
+        antes: dict[str, Any],
+        depois: dict[str, Any],
+        data: datetime | None = None,
+    ) -> dict[str, Any]:
+        ...
+
+
+class InMemoryApprovalAuditCollection:
+    def __init__(self) -> None:
+        self.logs: list[dict[str, Any]] = []
+
+    async def record(self, **fields: Any) -> dict[str, Any]:
+        timestamp = fields.pop("data", None) or datetime.now(timezone.utc)
+        doc = {
+            **fields,
+            "user_id": str(fields["user_id"]),
+            "tenant_id": str(fields["tenant_id"]),
+            "resource_id": str(fields["resource_id"]),
+            "data": timestamp.isoformat(),
+            "antes": serialize_audit_data(fields["antes"]),
+            "depois": serialize_audit_data(fields["depois"]),
+        }
+        self.logs.append(doc)
+        return doc
+
+
+class MongoApprovalAuditCollection:
+    def __init__(self, collection: Any) -> None:
+        self.collection = collection
+
+    async def record(self, **fields: Any) -> dict[str, Any]:
+        timestamp = fields.pop("data", None) or datetime.now(timezone.utc)
+        doc = {
+            **fields,
+            "user_id": str(fields["user_id"]),
+            "tenant_id": str(fields["tenant_id"]),
+            "resource_id": str(fields["resource_id"]),
+            "data": timestamp,
+            "antes": serialize_audit_data(fields["antes"]),
+            "depois": serialize_audit_data(fields["depois"]),
+        }
+        result = await self.collection.insert_one(doc)
+        doc["_id"] = str(result.inserted_id)
+        return doc
+
+
 _mongo_clients: dict[str, Any] = {}
 _test_audit_collection = InMemoryPolicyAuditCollection()
+_test_approval_audit_collection = InMemoryApprovalAuditCollection()
 
 
 def get_policy_audit_collection(settings: Settings | None = None) -> PolicyAuditCollection:
@@ -155,3 +213,22 @@ def get_policy_audit_collection(settings: Settings | None = None) -> PolicyAudit
         client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=2000)
         _mongo_clients[mongo_url] = client
     return MongoPolicyAuditCollection(client[app_settings.mongo_db]["policy_audit"])
+
+
+def get_approval_audit_collection(
+    settings: Settings | None = None,
+) -> ApprovalAuditCollection:
+    app_settings = settings or get_settings()
+    if app_settings.environment == "test":
+        return _test_approval_audit_collection
+
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    mongo_url = app_settings.mongo_url.get_secret_value()
+    client = _mongo_clients.get(mongo_url)
+    if client is None:
+        client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=2000)
+        _mongo_clients[mongo_url] = client
+    return MongoApprovalAuditCollection(
+        client[app_settings.mongo_db]["approval_audit"]
+    )

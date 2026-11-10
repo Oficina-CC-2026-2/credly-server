@@ -1,4 +1,4 @@
-# Contrato da API — Viagens & Despesas (Sprint 4)
+# Contrato da API — Viagens & Despesas (Sprints 4 e 5)
 
 Contrato combinado entre credly-server e o app mobile (S4-09). Gerado a partir de
 `app/presentation/http/trip_schemas.py`: os exemplos aqui são os mesmos do Swagger (`/docs`).
@@ -16,6 +16,10 @@ Todas as rotas exigem `Authorization: Bearer <access_token>`. O `tenant_id` e o
 | `PATCH /expenses/{expense_id}` | S4-05 | 200 OK | 401, 403, 404, 409, 422 |
 | `DELETE /expenses/{expense_id}` | S4-05 | 204 No Content | 401, 403, 404, 409 |
 | `PATCH /trips/{trip_id}/close` | S4-06 | 200 OK | 401, 403, 404, 409, 422 |
+| `POST /trips/{trip_id}/approve` | S5-08 | 200 OK | 401, 403, 404, 409 |
+| `POST /trips/{trip_id}/reject` | S5-08 | 200 OK | 401, 403, 404, 409, 422 |
+| `POST /expenses/{expense_id}/approve` | S5-08 | 200 OK | 401, 403, 404, 409 |
+| `POST /expenses/{expense_id}/reject` | S5-08 | 200 OK | 401, 403, 404, 409, 422 |
 | `POST /uploads/receipts` | S4-03 | 201 Created | 401, 403, 422 |
 | `POST /uploads/receipts/read` | S4-03 | 200 OK | 401, 403, 404 |
 
@@ -297,6 +301,28 @@ Resposta `200 OK`:
 | 404 | Viagem não existe, é de outro tenant ou de outro colaborador. | Viagem não encontrada |
 | 409 | A viagem está encerrada e não aceita alterações. | Viagem encerrada |
 | 422 | Corpo ou parâmetros inválidos (formato, valor ≤ 0, mais de 2 casas, data antes do início da viagem, campo desconhecido). | lista de erros de validação |
+
+## Aprovar ou rejeitar viagem e despesa (S5-08)
+
+Somente um usuário `admin` do mesmo tenant pode decidir. O gestor não pode decidir a própria viagem nem suas despesas. A viagem precisa estar em `aguardando_aprovacao`; uma decisão repetida responde `409 Conflict`.
+
+Para aprovar, envie `POST` sem corpo para `/trips/{trip_id}/approve` ou `/expenses/{expense_id}/approve`. Para rejeitar, use a rota equivalente terminada em `/reject` com motivo obrigatório:
+
+```json
+{
+  "reason": "Despesa sem comprovante válido"
+}
+```
+
+A resposta contém o recurso com status `aprovada` ou `rejeitada`. Cada decisão grava no MongoDB o gestor, o instante, o tenant, o recurso, o motivo e os estados anterior e posterior.
+
+| Código | Quando |
+| --- | --- |
+| 401 | Token ausente, inválido ou expirado. |
+| 403 | Papel diferente de `admin` ou tentativa de decidir a própria viagem. |
+| 404 | Recurso inexistente ou pertencente a outro tenant. |
+| 409 | Viagem fora de `aguardando_aprovacao` ou recurso já decidido. |
+| 422 | Motivo de rejeição ausente, vazio ou maior que 500 caracteres. |
 
 ## Envio da nota — `POST /uploads/receipts` (S4-03)
 

@@ -296,6 +296,14 @@ upload. O backend obtém tenant e colaborador exclusivamente do JWT, valida que
 a viagem pertence ao usuário, exige viagem aberta e usa categorias ativas do
 tenant. A resposta da despesa contém o resultado real do motor de políticas.
 
+### Aprovação de viagens e despesas
+
+Ao encerrar uma viagem, a API muda seu estado para `aguardando_aprovacao`, desde
+que nenhuma despesa esteja em `processando` ou `revisar`. Usuários `admin` do
+mesmo tenant decidem por viagem ou despesa nas rotas `/approve` e `/reject`.
+Rejeições exigem motivo, e o gestor não pode decidir a própria viagem. Cada
+decisão registra no MongoDB quem decidiu, quando, o estado anterior e o novo.
+
 ### Rotas de sistema
 
 | Método | Rota | Autenticação | Resultado |
