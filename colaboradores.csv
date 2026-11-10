@@ -1,0 +1,6 @@
+nome,e-mail,role
+Maria Souza,maria.manual@example.com,colaborador
+João Lima,joao.manual@example.com,financeiro
+Sem Email,,colaborador
+Role Inválida,invalido.manual@example.com,super_admin
+Email Inválido,email-invalido,admin

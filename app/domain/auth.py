@@ -1,0 +1,19 @@
+from dataclasses import dataclass, field
+from uuid import UUID
+
+
+@dataclass(frozen=True)
+class AuthUser:
+    id: UUID
+    tenant_id: UUID | None
+    role: str
+    is_active: bool
+    password_hash: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    """Identity from a validated token, without password or database state."""
+    id: UUID
+    tenant_id: UUID | None
+    role: str

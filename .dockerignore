@@ -1,8 +1,9 @@
 .git
 .gitignore
-.pytest_cache
 .venv
+.env
+.env.*
 __pycache__
 *.py[codz]
-.env
+.pytest_cache
 tests

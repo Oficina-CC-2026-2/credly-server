@@ -1,0 +1,43 @@
+import asyncio
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.application.auth import AuthUnavailable
+from app.domain.auth import AuthUser
+from app.db.postgres.models import Tenant, User
+from app.infrastructure.security import DUMMY_PASSWORD_HASH, verify_password
+
+
+class SqlAlchemyUserRepository:
+    def __init__(self, sessions: async_sessionmaker):
+        self.sessions = sessions
+
+    async def find_by_email(
+        self, email: str, tenant_cnpj: str | None = None,
+    ) -> AuthUser | None:
+        try:
+            async with self.sessions() as session:
+                query = select(User).outerjoin(Tenant).where(func.lower(func.trim(User.email)) == email, (User.tenant_id.is_(None)) | (Tenant.status != 'suspenso'))
+                if tenant_cnpj is not None:
+                    query = query.where(Tenant.cnpj == tenant_cnpj)
+
+                users = (await session.scalars(query.limit(2))).all()
+                if len(users) != 1:
+                    return None
+                user = users[0]
+                role = user.role.value if hasattr(user.role, "value") else str(user.role)
+                return AuthUser(id=user.id, tenant_id=user.tenant_id, role=role,
+                                is_active=user.is_active, password_hash=user.hashed_password)
+        except (SQLAlchemyError, OSError, TimeoutError):
+            raise AuthUnavailable() from None
+
+
+class Argon2PasswordVerifier:
+    async def verify(self, password: str, password_hash: str | None) -> bool:
+        return await asyncio.to_thread(verify_password, password,
+                                       password_hash if password_hash is not None else DUMMY_PASSWORD_HASH)
+
+
+# Compatibility for callers of the original login issuer.
+from app.infrastructure.tokens import TokenService as JwtTokenIssuer

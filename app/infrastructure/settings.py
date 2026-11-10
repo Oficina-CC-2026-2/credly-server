@@ -1,11 +1,65 @@
 from functools import lru_cache
+from typing import Literal
 
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     app_name: str = "Credly Server"
     app_version: str = "0.1.0"
+    environment: Literal["development", "test", "production"] = "development"
+    database_url: SecretStr | None = None
+    redis_url: SecretStr = SecretStr("redis://localhost:6379/0")
+    jwt_secret: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("jwt_secret", "JWT_SECRET_KEY", "CREDLY_JWT_SECRET"),
+    )
+    jwt_issuer: str = "costly"
+    jwt_audience: str = "costly-api"
+    access_token_ttl_seconds: int = Field(default=300, ge=60, le=1800)
+    refresh_token_ttl_seconds: int = Field(default=604800, ge=300)
+    invitation_ttl_hours: int = Field(default=72, ge=1, le=720)
+    invitation_acceptance_url: str = "http://localhost:5173/accept-invite"
+    mongo_url: SecretStr = SecretStr("mongodb://localhost:27017")
+    mongo_db: str = "credly"
+    object_storage_endpoint: str = "http://localhost:9000"
+    object_storage_access_key: str = "credly-minio"
+    object_storage_secret_key: SecretStr = SecretStr("credly-minio-development")
+    object_storage_bucket: str = "credly-receipts"
+    object_storage_region: str = "us-east-1"
+    receipt_url_ttl_seconds: int = Field(default=300, ge=1, le=900)
+    receipt_max_size_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    cors_allowed_origins: str = "http://localhost:8081,http://127.0.0.1:8081"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_allowed_origins.split(",") if origin.strip()]
+
+    @field_validator("jwt_secret")
+    @classmethod
+    def validate_secret(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value().encode()) < 32:
+            raise ValueError("JWT secret must contain at least 32 bytes")
+        return value
+
+    # PostgreSQL (Banco de Dados para o Multi-tenant)
+    postgres_user: str = "credly"
+    postgres_password: str = "credly"
+    postgres_host: str = "db"
+    postgres_port: str = "5432"
+    postgres_db: str = "credly"
+
+    @property
+    def async_database_url(self) -> str:
+        if self.database_url is not None:
+            return self.database_url.get_secret_value()
+        return f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+
+    @property
+    def sync_database_url(self) -> str:
+        if self.database_url is not None:
+            return self.database_url.get_secret_value().replace("postgresql+asyncpg://", "postgresql://", 1)
+        return f"postgresql://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
 
     llm_base_url: str = "http://localhost:11434/v1"
     llm_api_key: str = ""
@@ -15,9 +69,7 @@ class Settings(BaseSettings):
     ocr_confidence_threshold: float = 0.85
 
     model_config = SettingsConfigDict(
-        env_file=".env",
-        env_prefix="CREDLY_",
-        extra="ignore",
+        env_file=".env", env_prefix="CREDLY_", extra="ignore", hide_input_in_errors=True, populate_by_name=True,
     )
 
 

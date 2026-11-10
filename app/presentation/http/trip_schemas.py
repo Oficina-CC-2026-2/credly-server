@@ -1,0 +1,360 @@
+"""Contrato HTTP do épico Viagens & Despesas (S4-09).
+
+Schemas Pydantic com exemplos e a documentação OpenAPI de cada rota das
+histórias S4-02 a S4-06. As rotas usam ``ENDPOINT_DOCS`` no decorator para
+que o Swagger mostre o mesmo resumo, exemplos e códigos de erro combinados
+com o time mobile, por exemplo::
+
+    @router.post("", status_code=201, **ENDPOINT_DOCS["create_trip"])
+"""
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from app.db.postgres.models import ReceiptOcrStatus, TripStatus
+from app.presentation.http.auth import ErrorResponse
+
+
+Money = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+City = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
+ObjectKey = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+PolicyStatus = Literal["conforme", "alerta", "violacao"]
+
+TENANT_ID = "bc715849-43e7-4ffd-9a02-f1d886be6567"
+USER_ID = "00000000-0000-0000-0000-000000000201"
+TRIP_ID = "6f1c2a8e-3b4d-4c5e-9f60-7a8b9c0d1e2f"
+EXPENSE_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+FOOD_ID = "30000000-0000-0000-0000-000000000001"
+LODGING_ID = "30000000-0000-0000-0000-000000000002"
+OBJECT_KEY = f"{TENANT_ID}/receipts/4d3c2b1a-0f9e-4d8c-b7a6-5e4d3c2b1a0f.jpg"
+
+
+class TripCreate(BaseModel):
+    """Abertura de viagem (S4-02). tenant_id e user_id vêm do token."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "origin_city": "Brasília",
+        "start_date": "2026-10-20",
+    }]})
+
+    origin_city: City
+    start_date: date
+
+
+class TripResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
+        "id": TRIP_ID,
+        "tenant_id": TENANT_ID,
+        "user_id": USER_ID,
+        "origin_city": "Brasília",
+        "start_date": "2026-10-20",
+        "end_date": None,
+        "status": "aberta",
+        "created_at": "2026-10-20T09:12:00-03:00",
+    }]})
+
+    id: UUID
+    tenant_id: UUID
+    user_id: UUID
+    origin_city: str
+    start_date: date
+    end_date: date | None
+    status: TripStatus
+    created_at: datetime
+
+
+class TripListResponse(BaseModel):
+    """Listagem paginada: colaborador vê as próprias; Admin vê as do tenant."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "items": [TripResponse.model_config["json_schema_extra"]["examples"][0]],
+        "page": 1,
+        "page_size": 20,
+        "total": 1,
+    }]})
+
+    items: list[TripResponse]
+    page: int = Field(ge=1)
+    page_size: int = Field(ge=1, le=100)
+    total: int = Field(ge=0)
+
+
+class CategoryTotal(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "category_id": FOOD_ID,
+        "category_name": "Alimentação",
+        "total": "200.00",
+        "expense_count": 2,
+    }]})
+
+    category_id: UUID
+    category_name: str
+    total: Decimal
+    expense_count: int = Field(ge=0)
+
+
+class ReceiptResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
+        "id": "5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b",
+        "object_key": OBJECT_KEY,
+        "ocr_status": "pendente",
+    }]})
+
+    id: UUID
+    object_key: str
+    ocr_status: ReceiptOcrStatus
+
+
+class ExpenseCreate(BaseModel):
+    """Registro de despesa (S4-04). O valor é digitado pelo colaborador."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "category_id": FOOD_ID,
+        "amount": "120.00",
+        "expense_date": "2026-10-21",
+        "idempotency_key": "550e8400-e29b-41d4-a716-446655440000",
+        "object_key": OBJECT_KEY,
+        "has_receipt": True,
+    }]})
+
+    category_id: UUID
+    amount: Money
+    expense_date: date
+    idempotency_key: UUID | None = Field(
+        default=None,
+        description="Identificador estável gerado pelo app para impedir duplicação no reenvio.",
+    )
+    object_key: ObjectKey | None = Field(
+        default=None,
+        description="Chave devolvida por POST /uploads/receipts; omitir quando não há nota.",
+    )
+    has_receipt: bool | None = Field(
+        default=None,
+        description="Opcional (o app mobile envia). Se vier, precisa bater com a object_key.",
+    )
+
+    @model_validator(mode="after")
+    def receipt_flag_matches_object_key(self):
+        if self.has_receipt is not None and self.has_receipt != (self.object_key is not None):
+            raise ValueError("has_receipt deve ser true somente quando object_key é enviada")
+        return self
+
+
+class ExpenseUpdate(BaseModel):
+    """Edição parcial (S4-05); a política é reavaliada após salvar."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "amount": "75.50",
+    }]})
+
+    category_id: UUID | None = None
+    amount: Money | None = None
+    expense_date: date | None = None
+    object_key: ObjectKey | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_empty_or_null(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if not data:
+                raise ValueError("Informe ao menos um campo para atualização")
+            nulls = sorted(key for key, value in data.items() if value is None)
+            if nulls:
+                raise ValueError(f"Campos não aceitam null: {', '.join(nulls)}")
+        return data
+
+
+class ExpenseResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
+        "id": EXPENSE_ID,
+        "trip_id": TRIP_ID,
+        "category_id": FOOD_ID,
+        "amount": "120.00",
+        "expense_date": "2026-10-21",
+        "status": "registrada",
+        "policy_status": "alerta",
+        "policy_reasons": ["Alimentação: R$ 120,00 acima do limite de R$ 80,00"],
+        "idempotency_key": "550e8400-e29b-41d4-a716-446655440000",
+        "ocr_status": "pendente",
+        "receipt": ReceiptResponse.model_config["json_schema_extra"]["examples"][0],
+    }]})
+
+    id: UUID
+    trip_id: UUID
+    category_id: UUID
+    amount: Decimal
+    expense_date: date
+    status: str
+    policy_status: PolicyStatus | None
+    policy_reasons: list[str]
+    ocr_status: ReceiptOcrStatus | None = Field(
+        default=None,
+        description="Cópia de receipt.ocr_status na raiz, lida pelo app mobile; null sem nota.",
+    )
+    receipt: ReceiptResponse | None
+    idempotency_key: UUID | None = None
+
+
+class TripDetailResponse(TripResponse):
+    """Viagem com despesas e total parcial por categoria (S4-02)."""
+
+    model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
+        **TripResponse.model_config["json_schema_extra"]["examples"][0],
+        "expenses": [ExpenseResponse.model_config["json_schema_extra"]["examples"][0]],
+        "totals_by_category": [{
+            "category_id": FOOD_ID,
+            "category_name": "Alimentação",
+            "total": "120.00",
+            "expense_count": 1,
+        }],
+        "total": "120.00",
+    }]})
+
+    expenses: list[ExpenseResponse]
+    totals_by_category: list[CategoryTotal]
+    total: Decimal
+
+
+class TripClose(BaseModel):
+    """Encerramento (S4-06). Sem end_date, o servidor usa a data de hoje."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "end_date": "2026-10-24",
+    }]})
+
+    end_date: date | None = None
+
+
+class TripSummary(BaseModel):
+    """Resumo consolidado salvo no encerramento; alimenta o preditivo (Sprint 8)."""
+
+    model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
+        "total": "1450.00",
+        "expense_count": 5,
+        "totals_by_category": [
+            {"category_id": LODGING_ID, "category_name": "Hospedagem",
+             "total": "1250.00", "expense_count": 3},
+            {"category_id": FOOD_ID, "category_name": "Alimentação",
+             "total": "200.00", "expense_count": 2},
+        ],
+        "closed_at": "2026-10-24T18:40:00-03:00",
+    }]})
+
+    total: Decimal
+    expense_count: int = Field(ge=0)
+    totals_by_category: list[CategoryTotal]
+    closed_at: datetime
+
+
+class TripCloseResponse(TripResponse):
+    model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
+        **TripResponse.model_config["json_schema_extra"]["examples"][0],
+        "end_date": "2026-10-24",
+        "status": "encerrada",
+        "summary": TripSummary.model_config["json_schema_extra"]["examples"][0],
+    }]})
+
+    summary: TripSummary
+
+
+def _error(description: str, detail: str) -> dict[str, Any]:
+    return {
+        "model": ErrorResponse,
+        "description": description,
+        "content": {"application/json": {"example": {"detail": detail}}},
+    }
+
+
+UNAUTHORIZED = _error("Token ausente, inválido ou expirado.", "Não autenticado")
+TENANT_SUSPENDED = _error(
+    "Tenant suspenso ou usuário sem tenant (Super Admin).", "Tenant suspenso"
+)
+TRIP_NOT_FOUND = _error(
+    "Viagem não existe, é de outro tenant ou de outro colaborador.",
+    "Viagem não encontrada",
+)
+EXPENSE_NOT_FOUND = _error(
+    "Despesa não existe, é de outro tenant ou de outro colaborador.",
+    "Despesa não encontrada",
+)
+TRIP_CLOSED = _error(
+    "A viagem está encerrada e não aceita alterações.", "Viagem encerrada"
+)
+VALIDATION = {
+    "description": "Corpo ou parâmetros inválidos (formato, valor ≤ 0, mais de 2 casas, "
+    "data antes do início da viagem, campo desconhecido).",
+}
+
+
+ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
+    "create_trip": {
+        "summary": "Abrir viagem",
+        "description": "Cria a viagem com status `aberta`; tenant_id e user_id vêm do token.",
+        "response_model": TripResponse,
+        "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 422: VALIDATION},
+    },
+    "list_trips": {
+        "summary": "Listar viagens",
+        "description": "Paginação por `page` (≥ 1) e `page_size` (1–100, padrão 20). "
+        "Colaborador vê só as próprias viagens; Admin vê as do tenant.",
+        "response_model": TripListResponse,
+        "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 422: VALIDATION},
+    },
+    "get_trip": {
+        "summary": "Consultar viagem",
+        "description": "Traz as despesas e o total parcial por categoria.",
+        "response_model": TripDetailResponse,
+        "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 404: TRIP_NOT_FOUND},
+    },
+    "close_trip": {
+        "summary": "Encerrar viagem",
+        "description": "Muda o status para `encerrada`, grava end_date e salva o resumo "
+        "consolidado por categoria. Viagem encerrada não aceita novas despesas.",
+        "response_model": TripCloseResponse,
+        "responses": {
+            401: UNAUTHORIZED,
+            403: TENANT_SUSPENDED,
+            404: TRIP_NOT_FOUND,
+            409: TRIP_CLOSED,
+            422: VALIDATION,
+        },
+    },
+    "create_expense": {
+        "summary": "Registrar despesa",
+        "description": "Avalia a despesa na política vigente (S3-12) e devolve o resultado; "
+        "com object_key, cria a nota com ocr_status `pendente`.",
+        "response_model": ExpenseResponse,
+        "responses": {
+            401: UNAUTHORIZED,
+            403: TENANT_SUSPENDED,
+            404: TRIP_NOT_FOUND,
+            409: TRIP_CLOSED,
+            422: VALIDATION,
+        },
+    },
+    "update_expense": {
+        "summary": "Editar despesa",
+        "description": "Só o dono, com a viagem aberta. A política é reavaliada.",
+        "response_model": ExpenseResponse,
+        "responses": {
+            401: UNAUTHORIZED,
+            403: TENANT_SUSPENDED,
+            404: EXPENSE_NOT_FOUND,
+            409: TRIP_CLOSED,
+            422: VALIDATION,
+        },
+    },
+    "delete_expense": {
+        "summary": "Excluir despesa",
+        "description": "Só o dono, com a viagem aberta. Remove também a nota do Object Storage.",
+        "responses": {
+            401: UNAUTHORIZED,
+            403: TENANT_SUSPENDED,
+            404: EXPENSE_NOT_FOUND,
+            409: TRIP_CLOSED,
+        },
+    },
+}
