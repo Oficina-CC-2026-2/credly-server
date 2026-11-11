@@ -7,6 +7,8 @@
 #   https://${HOMOLOG_DOMAIN}       painel; /api/* vai para a API sem o prefixo
 #   https://${S3_DOMAIN}            porta S3 do MinIO (URLs pré-assinadas)
 
+name: credly-homolog
+
 x-logging: &logging
   driver: json-file
   options:
