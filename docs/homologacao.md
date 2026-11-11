@@ -207,7 +207,7 @@ Mongo só são aplicadas quando o volume é criado; para trocá-las, resete
 
 ## Checklist do critério de aceite
 
-- [ ] `https://HOMOLOG_DOMAIN/` abre o painel e um deep-link (ex.: `/login`) também
+- [ ] `https://HOMOLOG_DOMAIN/` abre o painel e um deep-link (ex.: `/login/admin-financeiro`) também
 - [ ] `https://HOMOLOG_DOMAIN/api/health/ready` responde `200` com os quatro checks `ok`
 - [ ] Login no painel com um usuário do seed
 - [ ] `https://HOMOLOG_DOMAIN/api/docs` responde `404` (Swagger desligado)
