@@ -12,13 +12,23 @@ from app.application.invitations import (
 from app.db.postgres.models import Invitation, InvitationStatus, Tenant, User, UserRole
 from app.infrastructure.security import hash_password
 from app.modules.policies.default_policy import seed_default_policy
+from app.infrastructure.settings import get_settings
 
 logger = logging.getLogger("credly.notifications")
 
 
+def _mask_email(email: str) -> str:
+    local, _, domain = email.partition("@")
+    return f"{local[:1]}***@{domain}" if domain else "***"
+
+
 class ConsoleInvitationNotifier:
     async def send_invitation(self, email: str, acceptance_url: str) -> None:
-        logger.warning("[DEV NOTIFICATION] Convite enviado para %s: %s", email, acceptance_url)
+        # S6-03: o link carrega o token do convite; só pode ir para o log em desenvolvimento.
+        if get_settings().environment == "development":
+            logger.warning("[DEV NOTIFICATION] Convite enviado para %s: %s", email, acceptance_url)
+        else:
+            logger.info("Convite registrado para %s (link omitido do log)", _mask_email(email))
 
 
 class SqlAlchemyInvitationRepository:
