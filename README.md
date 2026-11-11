@@ -175,6 +175,9 @@ A aplicação fica disponível em:
 
 ## Execução completa com Docker Compose
 
+> Ambiente de homologação (TLS, domínio público, deploy): veja
+> [`docs/homologacao.md`](docs/homologacao.md).
+
 Com o `.env` configurado:
 
 ```bash
