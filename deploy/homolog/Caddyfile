@@ -1,0 +1,23 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$HOMOLOG_DOMAIN} {
+	encode zstd gzip
+
+	# Mesmo comportamento do proxy do Vite em dev (credly-web/vite.config.ts):
+	# /api/* chega na API sem o prefixo /api.
+	handle_path /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy painel:80
+	}
+}
+
+# Só a porta S3 do MinIO. O Host original é preservado, o que mantém válida a
+# assinatura SigV4 das URLs pré-assinadas. O console do MinIO não é exposto.
+{$S3_DOMAIN} {
+	reverse_proxy minio:9000
+}

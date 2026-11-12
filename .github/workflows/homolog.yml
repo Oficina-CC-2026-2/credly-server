@@ -1,0 +1,85 @@
+name: Deploy homologação (S6-07)
+
+# Manual: Actions > "Deploy homologação (S6-07)" > Run workflow.
+# Guia, secrets e variáveis: docs/homologacao.md
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Fazer deploy no servidor após publicar as imagens"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: homolog-deploy
+  cancel-in-progress: false
+
+env:
+  IMAGE_PREFIX: ghcr.io/oficina-cc-2026-2
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: credly-server
+            dockerfile: Dockerfile
+          - name: credly-minio
+            dockerfile: docker/minio/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}/${{ matrix.name }}:homolog
+            ${{ env.IMAGE_PREFIX }}/${{ matrix.name }}:sha-${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  deploy:
+    needs: images
+    if: ${{ inputs.deploy }}
+    runs-on: ubuntu-latest
+    environment: homolog
+    env:
+      DEPLOY_PATH: ${{ vars.HOMOLOG_PATH || '/opt/credly-homolog' }}
+      SSH_TARGET: ${{ secrets.HOMOLOG_SSH_USER }}@${{ secrets.HOMOLOG_SSH_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configurar SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.HOMOLOG_SSH_KEY }}" > ~/.ssh/id_deploy
+          printf '%s\n' "${{ secrets.HOMOLOG_SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_deploy ~/.ssh/known_hosts
+      - name: Copiar Compose e Caddyfile
+        run: |
+          ssh -i ~/.ssh/id_deploy "$SSH_TARGET" "mkdir -p '$DEPLOY_PATH/deploy/homolog'"
+          scp -i ~/.ssh/id_deploy docker-compose.homolog.yml "$SSH_TARGET:$DEPLOY_PATH/"
+          scp -i ~/.ssh/id_deploy deploy/homolog/Caddyfile "$SSH_TARGET:$DEPLOY_PATH/deploy/homolog/"
+      - name: Atualizar containers
+        run: |
+          # O .env.homolog com os segredos já existe no servidor e nunca sai dele.
+          echo "${{ secrets.GITHUB_TOKEN }}" | ssh -i ~/.ssh/id_deploy "$SSH_TARGET" \
+            "docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
+          ssh -i ~/.ssh/id_deploy "$SSH_TARGET" "cd '$DEPLOY_PATH' && \
+            docker compose -f docker-compose.homolog.yml --env-file .env.homolog pull && \
+            docker compose -f docker-compose.homolog.yml --env-file .env.homolog up -d --no-build --remove-orphans --wait; \
+            status=\$?; docker logout ghcr.io; exit \$status"
+      - name: Verificar /health/ready
+        if: ${{ vars.HOMOLOG_DOMAIN != '' }}
+        run: curl --fail --silent --show-error --retry 10 --retry-delay 6 --retry-all-errors "https://${{ vars.HOMOLOG_DOMAIN }}/api/health/ready"

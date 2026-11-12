@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     mongo_db: str = "credly"
     object_storage_endpoint: str = "http://localhost:9000"
     object_storage_internal_endpoint: str | None = None
+    # Readiness probe URL; defaults to the MinIO liveness path on the endpoint.
+    object_storage_health_url: str | None = None
     object_storage_access_key: str = "credly-minio"
     object_storage_secret_key: SecretStr = SecretStr("credly-minio-development")
     object_storage_bucket: str = "credly-receipts"
@@ -32,6 +34,7 @@ class Settings(BaseSettings):
     receipt_max_size_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
     cors_allowed_origins: str = "http://localhost:8081,http://127.0.0.1:8081"
     security_hsts_enabled: bool = False
+    seed_password: SecretStr = SecretStr("123456")
 
     @property
     def cors_origins(self) -> list[str]:

@@ -25,6 +25,7 @@ from app.presentation.http.uploads import router as uploads_router
 from app.presentation.http.trips import router as trips_router
 from app.core.object_storage import S3ReceiptStorage
 from app.core.middleware.security_headers import SecurityHeadersMiddleware
+from app.infrastructure.health import DependencyHealth
 
 def build_login(settings: Settings, sessions: async_sessionmaker | None,
                 limiter: LoginRateLimiter) -> Login | None:
@@ -73,9 +74,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             GetMe(SqlAlchemyUserByIdRepository(application.state.sessions))
             if application.state.sessions else None
         )
+        application.state.dependency_health = DependencyHealth(
+            app_settings, application.state.sessions, redis,
+        )
         try:
             yield
         finally:
+            application.state.dependency_health.close()
             await redis.aclose()
             if engine is not None:
                 await engine.dispose()

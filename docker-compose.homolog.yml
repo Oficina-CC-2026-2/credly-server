@@ -1,0 +1,266 @@
+# Ambiente de homologação (S6-07). Guia completo em docs/homologacao.md.
+#
+#   docker compose -f docker-compose.homolog.yml --env-file .env.homolog up -d
+#
+# Só o Caddy publica portas (80/443). Bancos, Redis e MinIO ficam na rede
+# interna `data`, sem porta no host. O Caddy atende dois hostnames:
+#   https://${HOMOLOG_DOMAIN}       painel; /api/* vai para a API sem o prefixo
+#   https://${S3_DOMAIN}            porta S3 do MinIO (URLs pré-assinadas)
+
+name: credly-homolog
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-api-environment: &api-environment
+  CREDLY_ENVIRONMENT: production
+  CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+  CREDLY_POSTGRES_USER: ${POSTGRES_USER}
+  CREDLY_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+  CREDLY_POSTGRES_DB: ${POSTGRES_DB}
+  CREDLY_POSTGRES_HOST: db
+  CREDLY_POSTGRES_PORT: "5432"
+  CREDLY_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+  CREDLY_MONGO_URL: mongodb://${MONGO_ROOT_USER:?}:${MONGO_ROOT_PASSWORD:?}@mongo:27017/?authSource=admin
+  CREDLY_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
+  # Enquanto o S6-01 não for integrado, a API assina as URLs com o host
+  # público, o mesmo que o app usa no PUT. Quando o S6-01 entrar, adicione
+  # CREDLY_OBJECT_STORAGE_INTERNAL_ENDPOINT: http://minio:9000
+  CREDLY_OBJECT_STORAGE_ENDPOINT: https://${S3_DOMAIN:?}
+  CREDLY_OBJECT_STORAGE_HEALTH_URL: http://minio:9000/minio/health/live
+  CREDLY_OBJECT_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:?}
+  CREDLY_OBJECT_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
+  CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
+  # Painel e API são same-origin (/api); o app nativo não usa CORS.
+  CREDLY_CORS_ALLOWED_ORIGINS: https://${HOMOLOG_DOMAIN:?}
+  CREDLY_INVITATION_ACCEPTANCE_URL: https://${HOMOLOG_DOMAIN}/accept-invite
+  CREDLY_ACCESS_TOKEN_TTL_SECONDS: ${CREDLY_ACCESS_TOKEN_TTL_SECONDS:-300}
+  CREDLY_REFRESH_TOKEN_TTL_SECONDS: ${CREDLY_REFRESH_TOKEN_TTL_SECONDS:-604800}
+  CREDLY_LLM_BASE_URL: ${CREDLY_LLM_BASE_URL:-}
+  CREDLY_LLM_API_KEY: ${CREDLY_LLM_API_KEY:-}
+  CREDLY_LLM_MODEL: ${CREDLY_LLM_MODEL:-}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Configure JWT_SECRET_KEY no .env.homolog}
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      HOMOLOG_DOMAIN: ${HOMOLOG_DOMAIN:?}
+      S3_DOMAIN: ${S3_DOMAIN:?}
+      ACME_EMAIL: ${ACME_EMAIL:?Configure ACME_EMAIL para o Let's Encrypt}
+    volumes:
+      - ./deploy/homolog/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    depends_on:
+      api:
+        condition: service_healthy
+      painel:
+        condition: service_started
+      minio:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+    logging: *logging
+
+  api:
+    image: ${CREDLY_API_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-server:homolog}
+    build: .
+    restart: unless-stopped
+    # A porta 8000 só é alcançável pelo Caddy, então é seguro confiar no
+    # X-Forwarded-For dele (o rate limit de login usa o IP do cliente).
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
+              "--proxy-headers", "--forwarded-allow-ips", "*", "--no-server-header"]
+    environment: *api-environment
+    networks: [edge, data]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+    logging: *logging
+
+  # One-shot: aplica as migrations antes da API subir. `alembic upgrade head`
+  # é idempotente; roda uma vez por `up`, não por réplica da API.
+  migrate:
+    image: ${CREDLY_API_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-server:homolog}
+    build: .
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment: *api-environment
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *logging
+
+  # Opcional, sob demanda:
+  #   docker compose -f docker-compose.homolog.yml --env-file .env.homolog run --rm seed
+  # Quando o S6-05 entrar: CREDLY_SEED_COMMAND="python -m app.db.seed_demo"
+  seed:
+    image: ${CREDLY_API_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-server:homolog}
+    build: .
+    profiles: [seed]
+    restart: "no"
+    command: ${CREDLY_SEED_COMMAND:-python -m app.db.seed}
+    environment:
+      <<: *api-environment
+      CREDLY_SEED_PASSWORD: ${CREDLY_SEED_PASSWORD:?Configure CREDLY_SEED_PASSWORD}
+      CREDLY_SEED_DEMO_PASSWORD: ${CREDLY_SEED_PASSWORD}
+    networks: [data]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    logging: *logging
+
+  painel:
+    image: ${CREDLY_WEB_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-web:homolog}
+    restart: unless-stopped
+    networks: [edge]
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 64M}
+    logging: *logging
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1G}
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+    logging: *logging
+
+  mongo:
+    image: mongo:7-jammy
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+    volumes:
+      - mongo_data:/data/db
+    networks: [data]
+    healthcheck:
+      # ping não exige autenticação.
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1G}
+    logging: *logging
+
+  # As imagens oficiais do MinIO não são mais distribuídas publicamente; a
+  # imagem é compilada da fonte (docker/minio/Dockerfile) e publicada no GHCR.
+  minio:
+    image: ${CREDLY_MINIO_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-minio:homolog}
+    build:
+      context: .
+      dockerfile: docker/minio/Dockerfile
+    restart: unless-stopped
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_BROWSER: "off"
+      # CORS é global no MinIO: libera o PUT/GET pré-assinado vindo do painel.
+      MINIO_API_CORS_ALLOW_ORIGIN: https://${HOMOLOG_DOMAIN}
+    volumes:
+      - minio_data:/data
+    networks: [edge, data]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+    logging: *logging
+
+  minio-init:
+    image: ${CREDLY_MINIO_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-minio:homolog}
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" &&
+        mc mb --ignore-existing "local/$${CREDLY_OBJECT_STORAGE_BUCKET}" &&
+        mc anonymous set none "local/$${CREDLY_OBJECT_STORAGE_BUCKET}"
+    networks: [data]
+    logging: *logging
+
+networks:
+  edge:
+  data:
+    internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+  redis_data:
+  mongo_data:
+  minio_data:

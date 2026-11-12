@@ -53,7 +53,7 @@ async def upsert_user(
         session.add(user)
     user.name = name
     user.email = email
-    user.hashed_password = hash_password("123456")
+    user.hashed_password = hash_password(get_settings().seed_password.get_secret_value())
     user.role = role
     user.is_active = True
     await session.flush()
@@ -93,6 +93,9 @@ async def upsert_trip(
 
 async def seed():
     settings = get_settings()
+    password = settings.seed_password.get_secret_value()
+    if settings.environment == "production" and (password == "123456" or len(password) < 12):
+        raise SystemExit("Configure CREDLY_SEED_PASSWORD com 12+ caracteres para semear em produção.")
     engine = create_async_engine(settings.async_database_url, hide_parameters=True)
     
     async with AsyncSession(engine) as session:
