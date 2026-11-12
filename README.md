@@ -692,3 +692,57 @@ QR code, ou se a consulta falhar, segue para o OCR. O
 [contrato de integração](docs/s5-11-qrcode-nfce.md) documenta a chamada pelo
 worker de OCR, os estados atendidos, os motivos de fallback e as regras de
 segurança da consulta.
+
+---
+
+## Consolidação e Entregas das Sprints 5 e 6 (`Prototipo_Final`)
+
+A branch `Prototipo_Final` reúne e unifica todas as entregas das Sprints 4, 5 e 6 em um release integrado e testado.
+
+### 1. Entregas da Sprint 5 (OCR, Submissão e Aprovação)
+- **OCR Assíncrono e Persistência de Dados (S5-01 / S5-03):** Processamento em fila de comprovantes com persistência de status (`processing`, `completed`, `failed`), metadados de nota fiscal e rastreamento completo.
+- **Correção Manual de Dados do OCR (S5-04):** Rotas para edição manual dos campos extraídos incorretamente ou incompletos pelo OCR, permitindo ao colaborador ajustar data, valor total, CNPJ e itens antes da submissão.
+- **Envio de Relatórios de Viagem para Aprovação (S5-07):** Transição de status da viagem de `draft` para `submitted` (`POST /trips/{id}/submit`), com verificação obrigatória de despesas mínimas e conformidade com as regras vigentes da política do tenant.
+- **API de Aprovação e Rejeição (S5-08):** Endpoints exclusivos para Admin e Financeiro (`POST /trips/{id}/approve` e `POST /trips/{id}/reject`), com auditoria da decisão, registro obrigatório de justificativa em caso de reprovação e histórico imutável.
+- **Integração NFC-e via QR Code (S5-11):** Leitura automática de comprovantes fiscais via QR Code com consulta à SEFAZ e fallback inteligente para o pipeline de OCR tradicional.
+
+### 2. Entregas da Sprint 6 (Segurança, LGPD, Demonstração, Dashboard e Predição)
+- **Segurança da API e Uploads (S6-01):** Validação real de tipo MIME via *magic bytes* no upload de recibos (suporte estrito a JPEG `\xff\xd8\xff`, PNG `\x89PNG` e PDF `%PDF-`), sanitização rigorosa de nomes de arquivo contra *path traversal* e cabeçalhos de segurança HTTP.
+- **LGPD e Proteção de Dados (S6-03):** Anonimização e redação automática de CPF e dados sensíveis extraídos de recibos nos logs e nas respostas de OCR, garantindo aderência estrita às diretrizes da LGPD.
+- **Carga de Dados de Demonstração (S6-05):** Script `app.db.seed` totalmente idempotente, gerando múltiplos tenants (Empresa A, Empresa B), usuários com todas as roles, categorias de despesas, políticas de reembolso ativas, viagens simuladas e cenários prontos para homologação.
+- **Dashboard do Gestor Financeiro (S6-06):** Endpoint analítico e visualização de métricas gerenciais isoladas por tenant (`GET /analytics/dashboard`), incluindo:
+  - Total de gastos agregados por categoria e por mês;
+  - Quantidade de viagens aguardando aprovação;
+  - Tempo médio de aprovação das solicitações;
+  - Isolamento estrito de dados garantido pelo token JWT do tenant autenticado.
+- **Módulo Preditivo de Despesas (S6-13):** Algoritmo preditivo baseado em média móvel ponderada (WMA - *Weighted Moving Average*) para prever o custo estimado de viagens futuras e sugerir orçamentos baseados no histórico do tenant.
+- **Homologação e Confiabilidade (S6-07):** Bateria de testes de arquitetura, isolamento multi-tenant e modelos SQLAlchemy com 100% de aprovação.
+
+---
+
+## Como Rodar o Backend na Branch `Prototipo_Final`
+
+### No Windows (PowerShell)
+```powershell
+cd C:\Users\Luk\Documents\Credly\credly-server
+
+# 1. (Opcional) Executar o seed de demonstração no banco SQLite
+$env:CREDLY_DATABASE_URL="sqlite+aiosqlite:///credly_dev.db"
+.\.venv\Scripts\python.exe -m app.db.seed
+
+# 2. Iniciar o servidor HTTP FastAPI na porta 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+### No Linux / WSL (Bash)
+```bash
+cd /mnt/c/Users/Luk/Documents/Credly/credly-server
+
+# 1. Configurar variáveis e rodar seed
+export CREDLY_DATABASE_URL="sqlite+aiosqlite:///credly_dev.db"
+python3 -m app.db.seed
+
+# 2. Iniciar o servidor
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+Acesse a documentação interativa Swagger em: **`http://127.0.0.1:8000/docs`**.
