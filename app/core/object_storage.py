@@ -5,8 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import re
-import filetype
-import httpx
+from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 import urllib.request
 from uuid import UUID, uuid4
@@ -125,7 +124,7 @@ class S3ReceiptStorage:
             return response.read()
 
     def verify_receipt_content(
-        self, tenant_id: UUID, object_key: str, *, client: httpx.Client | None = None
+        self, tenant_id: UUID, object_key: str, *, client: Any | None = None
     ) -> str:
         """S6-01: confere o tipo REAL do arquivo enviado (magic bytes).
 
@@ -133,8 +132,10 @@ class S3ReceiptStorage:
         conteúdo. Chamar antes do OCR. Retorna o MIME detectado ou levanta
         InvalidReceiptUpload.
         """
+        import httpx
+
         read = self.create_receipt_read_url(tenant_id, object_key)  # valida tenant e formato da chave
-        expected_extension = object_key.rsplit(".", 1)[-1]
+        expected_extension = object_key.rsplit(".", 1)[-1].lower()
 
         http = client or httpx.Client(timeout=10)
         try:
@@ -146,10 +147,28 @@ class S3ReceiptStorage:
         if response.status_code not in (200, 206):
             raise InvalidReceiptUpload("Nota não encontrada no armazenamento")
 
-        kind = filetype.guess(response.content)
-        if kind is None or ALLOWED_RECEIPT_TYPES.get(kind.mime) != expected_extension:
+        content = response.content
+        detected_mime: str | None = None
+        try:
+            import filetype
+            kind = filetype.guess(content)
+            if kind is not None:
+                detected_mime = kind.mime
+        except ImportError:
+            pass
+
+        if detected_mime is None:
+            # Fallback nativo para magic bytes padrão
+            if content.startswith(b"\xff\xd8\xff"):
+                detected_mime = "image/jpeg"
+            elif content.startswith(b"\x89PNG\r\n\x1a\n"):
+                detected_mime = "image/png"
+            elif content.startswith(b"%PDF-"):
+                detected_mime = "application/pdf"
+
+        if detected_mime is None or ALLOWED_RECEIPT_TYPES.get(detected_mime) != expected_extension:
             raise InvalidReceiptUpload("Conteúdo do arquivo não corresponde ao formato declarado")
-        return kind.mime
+        return detected_mime
     def _presign(
         self,
         method: str,

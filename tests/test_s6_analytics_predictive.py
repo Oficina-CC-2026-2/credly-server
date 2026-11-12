@@ -81,9 +81,10 @@ def test_s6_weighted_moving_average_calculation() -> None:
 def test_s6_05_demo_seed_is_idempotent_and_has_no_real_pii(tmp_path) -> None:
     async def _run() -> None:
         db_file = tmp_path / "s6_05_seed.db"
+        sync_engine = create_engine(f"sqlite:///{db_file}")
+        Base.metadata.create_all(sync_engine)
+        sync_engine.dispose()
         engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
 
         session_maker = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -224,11 +225,12 @@ def test_s6_celery_beat_job_saves_forecasts_in_postgres(tmp_path) -> None:
 
 def test_s6_06_manager_dashboard_and_tenant_isolation(tmp_path, monkeypatch) -> None:
     db_file = tmp_path / "s6_06_dashboard.db"
+    sync_engine = create_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(sync_engine)
+    sync_engine.dispose()
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
 
     async def _setup() -> async_sessionmaker:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
         maker = async_sessionmaker(engine, expire_on_commit=False)
         async with maker() as session:
             await seed_demo_data(session)
