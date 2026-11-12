@@ -1,7 +1,9 @@
 """Compatibility exports; canonical PostgreSQL models live in app.db."""
 from app.db.postgres.models import (
     Base,
+    CategorySpendForecast,
     Expense,
+    ExpenseCategory,
     Invitation,
     InvitationStatus,
     PolicyRule,
@@ -18,7 +20,9 @@ from app.db.postgres.models import (
 
 __all__ = [
     "Base",
+    "CategorySpendForecast",
     "Expense",
+    "ExpenseCategory",
     "Invitation",
     "InvitationStatus",
     "PolicyRule",
