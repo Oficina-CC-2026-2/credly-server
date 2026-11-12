@@ -57,6 +57,8 @@ class TripStatus(str, enum.Enum):
     aberta = "aberta"
     encerrada = "encerrada"
     aguardando_aprovacao = "aguardando_aprovacao"
+    aprovada = "aprovada"
+    rejeitada = "rejeitada"
 
 
 class ReceiptOcrStatus(str, enum.Enum):
@@ -334,7 +336,8 @@ class Trip(Base):
         ),
         CheckConstraint(
             "(status = 'aberta' AND end_date IS NULL) OR "
-            "(status IN ('encerrada', 'aguardando_aprovacao') AND end_date IS NOT NULL)",
+            "(status IN ('encerrada', 'aguardando_aprovacao', 'aprovada', "
+            "'rejeitada') AND end_date IS NOT NULL)",
             name="chk_trip_status_end_date",
         ),
         ForeignKeyConstraint(
