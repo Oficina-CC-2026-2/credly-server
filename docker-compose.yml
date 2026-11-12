@@ -36,6 +36,37 @@ services:
       minio-init:
         condition: service_completed_successfully
 
+  worker:
+    build: .
+    container_name: credly-ocr-worker
+    volumes:
+      - ./app:/code/app
+    command: uv run --no-sync celery -A app.modules.ocr.worker:celery_app worker --loglevel=info
+    environment:
+      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
+      CREDLY_POSTGRES_USER: ${POSTGRES_USER:-credly}
+      CREDLY_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-credly}
+      CREDLY_POSTGRES_DB: ${POSTGRES_DB:-credly}
+      CREDLY_POSTGRES_HOST: db
+      CREDLY_POSTGRES_PORT: "5432"
+      CREDLY_REDIS_URL: redis://redis:6379/0
+      CREDLY_ENVIRONMENT: ${CREDLY_ENVIRONMENT:-development}
+      CREDLY_MONGO_URL: mongodb://mongo:27017
+      CREDLY_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
+      CREDLY_OBJECT_STORAGE_ENDPOINT: ${CREDLY_OBJECT_STORAGE_INTERNAL_ENDPOINT:-http://minio:9000}
+      CREDLY_OBJECT_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:-credly-minio}
+      CREDLY_OBJECT_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-credly-minio-development}
+      CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
   db:
     image: postgres:16-alpine
     container_name: credly-db

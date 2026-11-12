@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.policy_repository import PolicyRepository
-from app.db.postgres.models import Expense, ExpenseCategory, Receipt, Trip, TripStatus
+from app.db.postgres.models import Expense, ExpenseCategory, Receipt, ReceiptOcrStatus, Trip, TripStatus
+from app.modules.ocr.worker import enqueue_receipt_ocr
 from app.modules.policies.engine import ExpenseInput
 from app.modules.policies.service import PolicyVersionService
 
@@ -100,14 +101,15 @@ class ExpenseRegistrationService:
         )
         self.session.add(expense)
         await self.session.flush()
+        receipt = None
         if data.object_key is not None:
-            self.session.add(
-                Receipt(
-                    tenant_id=tenant_id,
-                    expense_id=expense.id,
-                    object_key=data.object_key,
-                )
+            receipt = Receipt(
+                tenant_id=tenant_id,
+                expense_id=expense.id,
+                object_key=data.object_key,
+                ocr_status=ReceiptOcrStatus.pendente,
             )
+            self.session.add(receipt)
         try:
             await self.session.commit()
         except IntegrityError as exc:
@@ -118,6 +120,12 @@ class ExpenseRegistrationService:
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Chave de idempotência já utilizada"
             ) from exc
+        if receipt is not None and receipt.ocr_status == ReceiptOcrStatus.pendente:
+            enqueue_receipt_ocr(
+                receipt.id,
+                tenant_id=tenant_id,
+                ocr_status=receipt.ocr_status,
+            )
         return expense, False
 
     async def _existing(

@@ -30,6 +30,7 @@ from app.db.postgres.models import (
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
 from app.modules.expenses.ocr import OcrExtraction
+from app.modules.ocr.worker import enqueue_receipt_ocr
 from app.modules.policies.engine import (
     ExpenseInput,
     PolicyInput,
@@ -553,6 +554,12 @@ async def create_expense(
             status.HTTP_409_CONFLICT, "Não foi possível registrar a despesa"
         ) from exc
     await db.refresh(expense)
+    if receipt is not None and receipt.ocr_status == ReceiptOcrStatus.pendente:
+        enqueue_receipt_ocr(
+            receipt.id,
+            tenant_id=user.tenant_id,
+            ocr_status=receipt.ocr_status,
+        )
 
     return _to_expense_response(expense, receipt_override=receipt)
 
@@ -655,6 +662,13 @@ async def update_expense(
     current_receipt = expense.receipt
     await db.commit()
     await db.refresh(expense)
+    if body.object_key is not None and current_receipt is not None:
+        enqueue_receipt_ocr(
+            current_receipt.id,
+            tenant_id=user.tenant_id,
+            ocr_status=current_receipt.ocr_status,
+            force=True,
+        )
 
     return _to_expense_response(expense, receipt_override=current_receipt)
 
