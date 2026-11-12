@@ -681,3 +681,11 @@ encerramento) está em `docs/contrato-s4-viagens-despesas.md` e é gerado dos
 schemas de `app/presentation/http/trip_schemas.py`. As rotas devem usar
 `ENDPOINT_DOCS[<operação>]` no decorator para que o Swagger mostre os mesmos
 exemplos e códigos de erro.
+
+## Leitura do QR code da NFC-e — S5-11
+
+Nota com QR code tem os dados lidos do portal da SEFAZ do estado da nota; sem
+QR code, ou se a consulta falhar, segue para o OCR. O
+[contrato de integração](docs/s5-11-qrcode-nfce.md) documenta a chamada pelo
+worker de OCR, os estados atendidos, os motivos de fallback e as regras de
+segurança da consulta.
