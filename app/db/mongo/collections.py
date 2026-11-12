@@ -205,6 +205,7 @@ class MongoReceiptOcrCollection:
         llm_response: dict[str, Any],
         extraction: dict[str, Any],
         minimum_confidence: Decimal,
+        requires_review: bool,
         expense_snapshot: dict[str, str],
     ) -> dict[str, Any]:
         # A mesma nota/chave sempre reutiliza o primeiro resultado persistido.
@@ -224,6 +225,7 @@ class MongoReceiptOcrCollection:
             "llm_response": _redact_cpf(llm_response),
             "extraction": extraction,
             "minimum_confidence": str(minimum_confidence),
+            "requires_review": requires_review,
             "expense_snapshot": expense_snapshot,
             "created_at": datetime.now(timezone.utc),
         }
@@ -234,7 +236,12 @@ class MongoReceiptOcrCollection:
                     {"$setOnInsert": document},
                     upsert=True,
                     return_document=ReturnDocument.AFTER,
-                    projection={"extraction": 1, "minimum_confidence": 1, "expense_snapshot": 1},
+                    projection={
+                        "extraction": 1,
+                        "minimum_confidence": 1,
+                        "expense_snapshot": 1,
+                        "requires_review": 1,
+                    },
                 ),
                 timeout=5,
             )

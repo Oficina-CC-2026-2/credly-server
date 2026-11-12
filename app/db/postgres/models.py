@@ -413,6 +413,30 @@ class Expense(Base):
     )
 
 
+class ExpenseOcrCorrection(Base):
+    __tablename__ = "expense_ocr_correction"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    expense_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    corrected_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    corrected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    before_values: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    after_values: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "expense_id"],
+            ["expense.tenant_id", "expense.id"],
+            name="fk_ocr_correction_tenant_expense",
+            ondelete="CASCADE",
+        ),
+        Index("ix_ocr_correction_tenant_expense", "tenant_id", "expense_id"),
+    )
+
+
 class Receipt(Base):
     __tablename__ = "receipt"
 

@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -13,10 +13,16 @@ from app.core.middleware.tenant_context import tenant_context
 from app.db.mongo.collections import MongoReceiptOcrCollection, get_receipt_ocr_collection
 from app.db.postgres.models import Expense, ExpenseCategory, Receipt, ReceiptOcrStatus, Trip, TripStatus
 from app.db.session import async_session_factory
+from app.domain.entities.ocr_validation import OcrExtractionResult, OcrStatus
+from app.infrastructure.settings import Settings, get_settings
 
 
 Confidence = Annotated[Decimal, Field(ge=0, le=1)]
+OcrAmount = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+OcrPersistenceOutcome = Literal["persisted", "already_persisted", "ignored"]
 _confidence = TypeAdapter(Confidence)
+_amount = TypeAdapter(OcrAmount | None)
+_category = TypeAdapter(UUID | None)
 
 
 class OcrExtraction(BaseModel):
@@ -24,7 +30,7 @@ class OcrExtraction(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    amount: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)] | None = None
+    amount: OcrAmount | None = None
     category_id: UUID | None = None
     expense_date: date | None = None
     confidence: Confidence | None = None
@@ -41,6 +47,7 @@ class ReceiptOcrResult(BaseModel):
     ocr_text: str = Field(repr=False)
     llm_response: dict[str, JsonValue] = Field(repr=False)
     extraction: OcrExtraction
+    requires_review: bool = False
 
 
 async def _active_category(db: AsyncSession, tenant_id: UUID, category_id: UUID | None) -> UUID | None:
@@ -61,7 +68,7 @@ async def persist_receipt_ocr(
     minimum_confidence: Decimal,
     sessions: async_sessionmaker[AsyncSession] = async_session_factory,
     collection: MongoReceiptOcrCollection | None = None,
-) -> Literal["persisted", "already_persisted", "ignored"]:
+) -> OcrPersistenceOutcome:
     """Vincula o documento Mongo e confirma as mudanças SQL em uma transação."""
     threshold = _confidence.validate_python(minimum_confidence)
     token = tenant_context.set(str(result.tenant_id))
@@ -107,6 +114,7 @@ async def persist_receipt_ocr(
                 llm_response=result.llm_response,
                 extraction=extraction.model_dump(mode="json"),
                 minimum_confidence=threshold,
+                requires_review=result.requires_review,
                 expense_snapshot=expense_snapshot,
             )
             canonical = OcrExtraction.model_validate(document["extraction"])
@@ -119,6 +127,7 @@ async def persist_receipt_ocr(
                 can_apply = (
                     trip.status == TripStatus.aberta
                     and document["expense_snapshot"] == expense_snapshot
+                    and not document.get("requires_review", False)
                     and canonical.amount is not None
                     and category_id is not None
                     and canonical.confidence is not None
@@ -133,3 +142,45 @@ async def persist_receipt_ocr(
             return "persisted"
     finally:
         tenant_context.reset(token)
+
+
+
+async def persist_extracted_receipt_ocr(
+    extraction: OcrExtractionResult,
+    *,
+    tenant_id: UUID,
+    receipt_id: UUID,
+    object_key: str,
+    settings: Settings | None = None,
+    sessions: async_sessionmaker[AsyncSession] = async_session_factory,
+    collection: MongoReceiptOcrCollection | None = None,
+) -> OcrPersistenceOutcome:
+    """Adapta a saída S5-02, preservando a decisão de revisão por alertas críticos."""
+    app_settings = settings or get_settings()
+    try:
+        amount = _amount.validate_python(extraction.amount)
+    except ValidationError:
+        amount = None
+    try:
+        category_id = _category.validate_python(extraction.suggested_category_id)
+    except ValidationError:
+        category_id = None
+    return await persist_receipt_ocr(
+        ReceiptOcrResult(
+            tenant_id=tenant_id,
+            receipt_id=receipt_id,
+            object_key=object_key,
+            ocr_text=extraction.sanitized_ocr_text,
+            llm_response=extraction.sanitized_raw_json,
+            extraction=OcrExtraction(
+                amount=amount,
+                category_id=category_id,
+                expense_date=extraction.expense_date,
+                confidence=extraction.overall_confidence,
+            ),
+            requires_review=extraction.ocr_status != OcrStatus.VALIDADO.value,
+        ),
+        minimum_confidence=Decimal(str(app_settings.ocr_confidence_threshold)),
+        sessions=sessions,
+        collection=collection if collection is not None else get_receipt_ocr_collection(app_settings),
+    )

@@ -15,6 +15,7 @@ CONTRACT_SCHEMAS = (
     contract.ExpenseUpdate,
     contract.ExpenseResponse,
     contract.ExpenseOcrResponse,
+    contract.ExpenseOcrCorrectionInput,
     contract.TripDetailResponse,
     contract.TripClose,
     contract.TripSummary,
@@ -29,6 +30,7 @@ ROUTES = {
     "close_trip": ("patch", "/trips/{trip_id}/close", 200, {401, 403, 404, 409, 422}),
     "create_expense": ("post", "/trips/{trip_id}/expenses", 201, {401, 403, 404, 409, 422}),
     "get_expense_ocr": ("get", "/expenses/{expense_id}/ocr", 200, {401, 403, 404, 503}),
+    "correct_expense_ocr": ("patch", "/expenses/{expense_id}/ocr", 200, {401, 403, 404, 409, 422}),
     "update_expense": ("patch", "/expenses/{expense_id}", 200, {401, 403, 404, 409, 422}),
     "delete_expense": ("delete", "/expenses/{expense_id}", 204, {401, 403, 404, 409}),
 }

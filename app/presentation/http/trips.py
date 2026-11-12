@@ -21,6 +21,7 @@ from app.db.mongo.collections import (
 from app.db.postgres.models import (
     Expense,
     ExpenseCategory,
+    ExpenseOcrCorrection,
     Receipt,
     ReceiptOcrStatus,
     ReimbursementPolicy,
@@ -43,6 +44,7 @@ from app.presentation.http.trip_schemas import (
     ENDPOINT_DOCS,
     CategoryTotal,
     ExpenseCreate,
+    ExpenseOcrCorrectionInput,
     ExpenseOcrResponse,
     ExpenseResponse,
     ExpenseUpdate,
@@ -288,6 +290,76 @@ async def get_expense_ocr(
         ocr_status=receipt.ocr_status if receipt is not None else None,
         extraction=extraction,
     )
+
+
+@router.patch("/expenses/{expense_id}/ocr", **ENDPOINT_DOCS["correct_expense_ocr"])
+async def correct_expense_ocr(
+    expense_id: UUID,
+    body: ExpenseOcrCorrectionInput,
+    user: TenantUser,
+    db: Session,
+) -> ExpenseResponse:
+    query = (
+        select(Expense, Trip)
+        .join(Expense.trip)
+        .options(selectinload(Expense.receipt))
+        .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
+        .with_for_update(of=(Trip, Expense))
+    )
+    if user.role == "colaborador":
+        query = query.where(Trip.user_id == user.id)
+    elif user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Perfil sem acesso ao OCR")
+
+    row = (await db.execute(query)).one_or_none()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
+    expense, trip = row
+    if trip.status != TripStatus.aberta:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
+    if expense.status != "revisar":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Despesa não está em revisão")
+    if body.expense_date < trip.start_date:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
+
+    category_id = await db.scalar(
+        select(ExpenseCategory.id).where(
+            ExpenseCategory.id == body.category_id,
+            ExpenseCategory.tenant_id == user.tenant_id,
+            ExpenseCategory.active.is_(True),
+        )
+    )
+    if category_id is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Categoria inválida ou inativa")
+
+    before = {
+        "amount": str(expense.amount),
+        "category_id": str(expense.category_id),
+        "expense_date": expense.expense_date.isoformat(),
+    }
+    amount = body.amount.quantize(Decimal("0.01"))
+    if (expense.amount, expense.category_id, expense.expense_date) != (amount, category_id, body.expense_date):
+        expense.policy_status = None
+        expense.policy_reasons = []
+    expense.amount = amount
+    expense.category_id = category_id
+    expense.expense_date = body.expense_date
+    expense.status = "validado"
+    db.add(ExpenseOcrCorrection(
+        tenant_id=expense.tenant_id,
+        expense_id=expense.id,
+        corrected_by=user.id,
+        before_values=before,
+        after_values={
+            "amount": str(expense.amount),
+            "category_id": str(expense.category_id),
+            "expense_date": expense.expense_date.isoformat(),
+        },
+    ))
+
+    receipt = expense.receipt
+    await db.commit()
+    return _to_expense_response(expense, receipt_override=receipt)
 
 
 # =============================================================================

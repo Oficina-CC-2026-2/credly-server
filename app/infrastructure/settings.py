@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     llm_model: str = "llama3.1:8b"
     llm_timeout_seconds: float = 20.0
     llm_use_response_format: bool = True
-    ocr_confidence_threshold: float = 0.85
+    ocr_confidence_threshold: float = Field(default=0.85, ge=0, le=1)
 
     model_config = SettingsConfigDict(
         env_file=".env", env_prefix="CREDLY_", extra="ignore", hide_input_in_errors=True, populate_by_name=True,

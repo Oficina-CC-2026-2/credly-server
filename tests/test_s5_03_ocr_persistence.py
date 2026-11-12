@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from datetime import date
 from decimal import Decimal
@@ -10,22 +11,25 @@ from httpx import ASGITransport, AsyncClient
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import SecretStr
 from pymongo.errors import AutoReconnect
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 
+from app.application.use_cases.ocr_extraction import ExtractReceiptOcrUseCase
 from app.core.middleware.tenant_context import tenant_context
 from app.db.mongo.collections import MongoReceiptOcrCollection, OcrStorageUnavailable
 from app.db.postgres.models import (
-    Base, Expense, ExpenseCategory, Receipt, ReceiptOcrStatus, Tenant, Trip, TripStatus, User, UserRole,
+    Base, Expense, ExpenseCategory, ExpenseOcrCorrection, Receipt, ReceiptOcrStatus, Tenant,
+    Trip, TripStatus, User, UserRole,
 )
 from app.db.session import async_session_factory
 from app.db.session import engine as tenant_engine
 from app.domain.auth import AuthUser
+from app.domain.entities.ocr_validation import CategoryOption, OcrStatus
 from app.infrastructure.settings import get_settings
 from app.infrastructure.tokens import TokenService
 from app.main import create_app
-from app.modules.expenses.ocr import ReceiptOcrResult, persist_receipt_ocr
+from app.modules.expenses.ocr import ReceiptOcrResult, persist_extracted_receipt_ocr, persist_receipt_ocr
 from app.presentation.http.trips import receipt_ocr_collection, session
 
 
@@ -168,7 +172,7 @@ async def read_rows(case):
         return await db.get(Expense, case.expense), await db.get(Receipt, case.receipt)
 
 
-def client(case, role=None, user_id=None, tenant_id=None):
+def client(case, role=None, user_id=None, tenant_id=None, *, session_factory=None):
     secret = "synthetic-test-secret-used-only-by-s5-03"
     settings = get_settings().model_copy(update={"jwt_secret": SecretStr(secret)})
     app = create_app(settings)
@@ -183,7 +187,7 @@ def client(case, role=None, user_id=None, tenant_id=None):
         headers["Authorization"] = f"Bearer {token}"
 
     async def get_session():
-        async with case.sessions() as db:
+        async with (session_factory or case.sessions)() as db:
             yield db
 
     app.dependency_overrides[session] = get_session
@@ -384,3 +388,198 @@ async def test_concurrent_delivery_keeps_one_document(case):
     outcomes = await asyncio.gather(persist(case), persist(case))
     assert sorted(outcomes) == ["already_persisted", "persisted"]
     assert await case.raw_mongo.count_documents({}) == 1
+
+
+async def persist_s502_extraction(case, *, typed_amount=None, threshold=0.85):
+    llm_result = json.dumps({
+        "valor": "R$ 80,99",
+        "data": "2026-11-07",
+        "cnpj_emissor": "45.997.418/0001-53",
+        "categoria_sugerida": "Extraída",
+        "confianca_campos": {"valor": 0.97, "data": 1, "cnpj_emissor": 1, "categoria_sugerida": 0.98},
+    })
+    provider = SimpleNamespace(model_name="fixture", extract_json=lambda prompt, sanitized_text: llm_result)
+    settings = get_settings().model_copy(update={"ocr_confidence_threshold": threshold})
+    extraction = ExtractReceiptOcrUseCase(provider).execute(
+        raw_ocr_text="Nota de teste CPF 000.000.000-00",
+        available_categories=[CategoryOption(id=str(case.candidate_category), name="Extraída")],
+        typed_amount=typed_amount,
+    )
+    result = await persist_extracted_receipt_ocr(
+        extraction, tenant_id=case.tenant, receipt_id=case.receipt, object_key=case.result.object_key,
+        settings=settings, sessions=case.sessions, collection=case.store,
+    )
+    assert result == "persisted"
+    return extraction
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("threshold,typed_amount,expected", [
+    (0.85, None, "validado"),
+    (0.995, None, "revisar"),
+    (0.85, 50.00, "revisar"),
+])
+async def test_s504_uses_configured_confidence_and_respects_extractor_review(case, threshold, typed_amount, expected):
+    extraction = await persist_s502_extraction(case, typed_amount=typed_amount, threshold=threshold)
+    if typed_amount is not None:
+        assert extraction.overall_confidence >= threshold
+        assert extraction.ocr_status == OcrStatus.REVISAR.value
+        assert "divergencia_valor_digitado" in extraction.alerts
+    elif expected == "revisar":
+        assert extraction.ocr_status == OcrStatus.VALIDADO.value
+        assert extraction.overall_confidence < threshold
+
+    expense, receipt = await read_rows(case)
+    assert expense.status == expected
+    assert expense.amount == (Decimal("80.99") if expected == "validado" else Decimal("50.00"))
+    document = await case.raw_mongo.find_one({"_id": receipt.mongo_ref_id})
+    assert document["minimum_confidence"] == str(threshold)
+    assert document["requires_review"] is (typed_amount is not None)
+    assert "000.000.000-00" not in document["ocr_text"]
+
+
+def correction_payload(case, **changes):
+    return {
+        "amount": "69.95",
+        "category_id": str(case.candidate_category),
+        "expense_date": "2026-11-08",
+        **changes,
+    }
+
+
+async def read_corrections(case):
+    async with case.initial_data() as db:
+        return (await db.scalars(
+            select(ExpenseOcrCorrection).where(ExpenseOcrCorrection.expense_id == case.expense)
+        )).all()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", ["colaborador", "admin"])
+async def test_s504_corrects_and_audits_without_changing_extraction(case, role):
+    await persist_s502_extraction(case, typed_amount=50.00)
+    _, receipt = await read_rows(case)
+    original = await case.raw_mongo.find_one({"_id": receipt.mongo_ref_id})
+    actor = case.owner if role == "colaborador" else uuid4()
+
+    async with client(case, role, user_id=actor) as http:
+        url = f"/expenses/{case.expense}/ocr"
+        response = await http.patch(url, json=correction_payload(case))
+        assert response.status_code == 200
+        assert response.json()["status"] == "validado"
+        assert response.json()["policy_status"] is None
+        assert response.json()["policy_reasons"] == []
+        assert (await http.patch(url, json=correction_payload(case))).status_code == 409
+        read_response = await http.get(url)
+
+    assert read_response.json()["amount"] == "69.95"
+    assert read_response.json()["expense_date"] == "2026-11-08"
+    assert read_response.json()["extraction"]["amount"] == "80.99"
+    expense, updated_receipt = await read_rows(case)
+    assert updated_receipt.mongo_ref_id == receipt.mongo_ref_id
+    assert await case.raw_mongo.find_one({"_id": receipt.mongo_ref_id}) == original
+    assert await persist(case) == "already_persisted"
+    assert expense.amount == Decimal("69.95")
+
+    correction, = await read_corrections(case)
+    assert correction.tenant_id == case.tenant
+    assert correction.corrected_by == actor
+    assert correction.corrected_at is not None
+    assert correction.before_values == {
+        "amount": "50.00", "category_id": str(case.original_category), "expense_date": "2026-11-06",
+    }
+    assert correction.after_values == correction_payload(case)
+    if case.real_databases:
+        tenant = tenant_context.set(str(case.other_tenant))
+        try:
+            async with case.sessions() as db:
+                assert await db.scalar(
+                    select(ExpenseOcrCorrection).where(ExpenseOcrCorrection.id == correction.id)
+                ) is None
+        finally:
+            tenant_context.reset(tenant)
+
+
+@pytest.mark.anyio
+async def test_s504_enforces_roles_tenants_and_input_validation(case):
+    await persist_s502_extraction(case, typed_amount=50.00)
+    url = f"/expenses/{case.expense}/ocr"
+    for role, actor, tenant, expected in (
+        (None, None, None, 401),
+        ("financeiro", case.owner, case.tenant, 403),
+        ("colaborador", uuid4(), case.tenant, 404),
+        ("admin", uuid4(), case.other_tenant, 404),
+    ):
+        async with client(case, role, user_id=actor, tenant_id=tenant) as http:
+            assert (await http.patch(url, json=correction_payload(case))).status_code == expected
+
+    async with case.initial_data.begin() as db:
+        (await db.get(ExpenseCategory, case.candidate_category)).active = False
+    async with client(case, "colaborador") as http:
+        for invalid in (
+            {"amount": "0", "category_id": str(case.original_category)},
+            {"amount": "1.001", "category_id": str(case.original_category)},
+            {"expense_date": "2026-11-05", "category_id": str(case.original_category)},
+            {"category_id": str(case.foreign_category)},
+            {"category_id": str(case.candidate_category)},
+            {"corrected_by": str(uuid4())},
+        ):
+            assert (await http.patch(url, json=correction_payload(case, **invalid))).status_code == 422
+
+    assert (await read_rows(case))[0].status == "revisar"
+    assert await read_corrections(case) == []
+
+
+@pytest.mark.anyio
+async def test_s504_preserves_closed_trip_rule(case):
+    await persist_s502_extraction(case, typed_amount=50.00)
+    async with case.initial_data.begin() as db:
+        trip = await db.get(Trip, case.trip)
+        trip.status = TripStatus.encerrada
+        trip.end_date = date(2026, 11, 9)
+
+    async with client(case, "admin") as http:
+        response = await http.patch(f"/expenses/{case.expense}/ocr", json=correction_payload(case))
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Viagem encerrada"
+    assert await read_corrections(case) == []
+
+
+@pytest.mark.anyio
+async def test_s504_concurrent_corrections_record_one_event(case):
+    if not case.real_databases:
+        pytest.skip("Exige bloqueio de linha do PostgreSQL")
+    await persist_s502_extraction(case, typed_amount=50.00)
+    async with client(case, "colaborador") as http:
+        url = f"/expenses/{case.expense}/ocr"
+        results = await asyncio.gather(
+            http.patch(url, json=correction_payload(case, amount="60.00")),
+            http.patch(url, json=correction_payload(case, amount="70.00")),
+        )
+    assert sorted(response.status_code for response in results) == [200, 409]
+    correction, = await read_corrections(case)
+    assert correction.after_values["amount"] == (await read_rows(case))[0].amount.to_eng_string()
+
+
+@pytest.mark.anyio
+async def test_s504_rolls_back_expense_when_audit_cannot_commit(case):
+    await persist_s502_extraction(case, typed_amount=50.00)
+
+    class FailingCorrectionSession(Session):
+        pass
+
+    @event.listens_for(FailingCorrectionSession, "before_commit")
+    def fail_audit_commit(db):
+        assert any(isinstance(row, ExpenseOcrCorrection) for row in db.new)
+        db.flush()
+        raise RuntimeError("falha simulada na transação da correção")
+
+    failing_factory = async_sessionmaker(**case.sessions.kw, sync_session_class=FailingCorrectionSession)
+    async with client(case, "colaborador", session_factory=failing_factory) as http:
+        with pytest.raises(RuntimeError, match="falha simulada na transação"):
+            await http.patch(f"/expenses/{case.expense}/ocr", json=correction_payload(case))
+
+    expense, _ = await read_rows(case)
+    assert (expense.status, expense.amount) == ("revisar", Decimal("50.00"))
+    assert await read_corrections(case) == []
