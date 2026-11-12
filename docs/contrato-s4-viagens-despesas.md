@@ -246,7 +246,7 @@ Sem corpo.
 
 ## Encerrar viagem — `PATCH /trips/{trip_id}/close` (S4-06)
 
-Muda o status para `encerrada`, grava end_date e salva o resumo consolidado por categoria. Viagem encerrada não aceita novas despesas.
+Envia a viagem encerrada para `aguardando_aprovacao`, grava end_date e salva o resumo consolidado por categoria. Despesas em `processando` ou `revisar` impedem o envio, e a viagem deixa de aceitar alterações.
 
 Requisição:
 
@@ -266,7 +266,7 @@ Resposta `200 OK`:
   "origin_city": "Brasília",
   "start_date": "2026-10-20",
   "end_date": "2026-10-24",
-  "status": "encerrada",
+  "status": "aguardando_aprovacao",
   "created_at": "2026-10-20T09:12:00-03:00",
   "summary": {
     "total": "1450.00",

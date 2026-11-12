@@ -339,7 +339,7 @@ async def test_s4_06_s4_07_close_trip():
     close_resp = await client_user1.patch(f"/trips/{trip_id}/close", json={"end_date": "2026-10-24"})
     assert close_resp.status_code == 200, close_resp.text
     close_data = close_resp.json()
-    assert close_data["status"] == "encerrada"
+    assert close_data["status"] == "aguardando_aprovacao"
     assert close_data["end_date"] == "2026-10-24"
     assert close_data["summary"]["total"] == "50.00"
     assert close_data["summary"]["expense_count"] == 1
