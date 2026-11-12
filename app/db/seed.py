@@ -4,11 +4,13 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid5
 
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
 from app.infrastructure.models import (
+    Base,
     Expense,
     PolicyRule,
     PolicyRuleType,
@@ -543,10 +545,56 @@ async def seed_demo_data(session: AsyncSession) -> None:
     )
 
 
+class _SyncAsyncSessionAdapter:
+    """Adaptador síncrono para executar `seed_demo_data` em SQLite sem loop de eventos."""
+
+    def __init__(self, sync_session: Session) -> None:
+        self._s = sync_session
+
+    def add(self, instance: object) -> None:
+        self._s.add(instance)
+
+    async def scalar(self, *args, **kwargs):
+        return self._s.scalar(*args, **kwargs)
+
+    async def scalars(self, *args, **kwargs):
+        return self._s.scalars(*args, **kwargs)
+
+    async def execute(self, *args, **kwargs):
+        return self._s.execute(*args, **kwargs)
+
+    async def get(self, *args, **kwargs):
+        return self._s.get(*args, **kwargs)
+
+    async def flush(self) -> None:
+        self._s.flush()
+
+    async def commit(self) -> None:
+        self._s.commit()
+
+
+def _seed_sqlite_sync(sync_database_url: str) -> None:
+    engine = create_engine(sync_database_url, hide_parameters=True)
+    Base.metadata.create_all(engine)
+    with Session(engine) as sync_session:
+        adapter = _SyncAsyncSessionAdapter(sync_session)
+        coro = seed_demo_data(adapter)  # type: ignore[arg-type]
+        try:
+            coro.send(None)
+        except StopIteration:
+            pass
+        sync_session.commit()
+    engine.dispose()
+    print("Database seeded successfully (safe to run again).")
+
+
 async def seed():
     settings = get_settings()
-    engine = create_async_engine(settings.async_database_url, hide_parameters=True)
+    if "sqlite" in settings.async_database_url:
+        _seed_sqlite_sync(settings.sync_database_url)
+        return
 
+    engine = create_async_engine(settings.async_database_url, hide_parameters=True)
     async with AsyncSession(engine) as session:
         await seed_demo_data(session)
         await session.commit()
@@ -556,4 +604,8 @@ async def seed():
 
 
 if __name__ == "__main__":
-    asyncio.run(seed())
+    current_settings = get_settings()
+    if "sqlite" in current_settings.async_database_url:
+        _seed_sqlite_sync(current_settings.sync_database_url)
+    else:
+        asyncio.run(seed())
