@@ -22,8 +22,14 @@ from sqlalchemy import (
     event,
 )
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
 from sqlalchemy.sql import func
+
+
+@compiles(UUID, "sqlite")
+def _compile_pg_uuid_for_sqlite(_type: UUID, _compiler: object, **_kw: object) -> str:
+    return "CHAR(32)"
 
 
 
@@ -312,6 +318,18 @@ class Trip(Base):
         default=TripStatus.aberta,
         server_default=TripStatus.aberta.value,
     )
+    approval_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="pendente",
+        server_default="pendente",
+    )
+    closed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    approved_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -483,6 +501,53 @@ class Receipt(Base):
         ),
         Index("ix_receipt_tenant_expense", "tenant_id", "expense_id"),
         Index("ix_receipt_tenant_ocr_status", "tenant_id", "ocr_status"),
+    )
+
+
+class CategorySpendForecast(Base):
+    __tablename__ = "category_spend_forecast"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), nullable=False
+    )
+    category_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    forecast_month: Mapped[date] = mapped_column(Date, nullable=False)
+    predicted_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    method: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="weighted_moving_average",
+        server_default="weighted_moving_average",
+    )
+    window_months: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=6, server_default="6"
+    )
+    calculated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("predicted_amount >= 0", name="chk_forecast_amount_non_negative"),
+        CheckConstraint("window_months > 0", name="chk_forecast_window_positive"),
+        ForeignKeyConstraint(
+            ["tenant_id", "category_id"],
+            ["expense_category.tenant_id", "expense_category.id"],
+            name="fk_forecast_tenant_category",
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "tenant_id",
+            "category_id",
+            "forecast_month",
+            name="uq_forecast_tenant_category_month",
+        ),
+        Index("ix_forecast_tenant_month", "tenant_id", "forecast_month"),
     )
 
 

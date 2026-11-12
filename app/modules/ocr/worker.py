@@ -66,7 +66,12 @@ logger.addFilter(LgpdSanitizingFilter())
 def _build_celery_app(settings: Settings | None = None) -> Celery:
     app_settings = settings or get_settings()
     redis_url = app_settings.redis_url.get_secret_value()
-    app = Celery("credly_ocr", broker=redis_url, backend=redis_url)
+    app = Celery(
+        "credly_ocr",
+        broker=redis_url,
+        backend=redis_url,
+        include=["app.modules.ocr.worker", "app.modules.analytics.worker"],
+    )
     app.conf.update(
         task_serializer="json",
         accept_content=["json"],

@@ -56,14 +56,17 @@ class Settings(BaseSettings):
 
     @property
     def async_database_url(self) -> str:
-        if self.database_url is not None:
+        if self.database_url is not None and self.database_url.get_secret_value():
             return self.database_url.get_secret_value()
         return f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
 
     @property
     def sync_database_url(self) -> str:
-        if self.database_url is not None:
-            return self.database_url.get_secret_value().replace("postgresql+asyncpg://", "postgresql://", 1)
+        if self.database_url is not None and self.database_url.get_secret_value():
+            val = self.database_url.get_secret_value()
+            if "sqlite+aiosqlite://" in val:
+                return val.replace("sqlite+aiosqlite://", "sqlite://", 1)
+            return val.replace("postgresql+asyncpg://", "postgresql://", 1)
         return f"postgresql://{self.postgres_user}:{self.postgres_password}@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
 
     llm_base_url: str = "http://localhost:11434/v1"

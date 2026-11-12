@@ -23,9 +23,56 @@ from app.presentation.http.routes import create_system_router
 from app.presentation.http.sprint3 import tenants, categories, onboarding
 from app.presentation.http.uploads import router as uploads_router
 from app.presentation.http.trips import router as trips_router
+from app.presentation.http.analytics import router as analytics_router
 from app.core.object_storage import S3ReceiptStorage
 from app.core.middleware.security_headers import SecurityHeadersMiddleware
 from app.infrastructure.health import DependencyHealth
+
+class _DevSqliteRateLimiter(LoginRateLimiter):
+    """Fallback em memória apenas para desenvolvimento local com SQLite sem Redis."""
+
+    def __init__(self, redis: Redis, attempts: int = 5, window_seconds: int = 900) -> None:
+        super().__init__(redis, attempts=attempts, window_seconds=window_seconds)
+        self._redis_offline = False
+
+    async def transition(self, ip: str, event: str = "check") -> int:
+        if self._redis_offline:
+            return 0
+        try:
+            return await super().transition(ip, event)
+        except Exception:
+            self._redis_offline = True
+            return 0
+
+
+class _DevSqliteTokenDenylist(RedisTokenDenylist):
+    """Fallback em memória apenas para desenvolvimento local com SQLite sem Redis."""
+
+    def __init__(self, redis: Redis) -> None:
+        super().__init__(redis)
+        self._local_revoked: set[str] = set()
+        self._redis_offline = False
+
+    async def revoke(self, jti: str, ttl_seconds: int) -> None:
+        self._local_revoked.add(jti)
+        if self._redis_offline:
+            return
+        try:
+            await super().revoke(jti, ttl_seconds)
+        except Exception:
+            self._redis_offline = True
+
+    async def is_revoked(self, jti: str) -> bool:
+        if jti in self._local_revoked:
+            return True
+        if self._redis_offline:
+            return False
+        try:
+            return await super().is_revoked(jti)
+        except Exception:
+            self._redis_offline = True
+            return False
+
 
 def build_login(settings: Settings, sessions: async_sessionmaker | None,
                 limiter: LoginRateLimiter) -> Login | None:
@@ -45,9 +92,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         engine = None
+        is_dev_sqlite = (
+            app_settings.environment == "development"
+            and "sqlite" in app_settings.async_database_url
+        )
         redis = Redis.from_url(app_settings.redis_url.get_secret_value(),
-                               socket_connect_timeout=2, socket_timeout=2)
-        application.state.login_limiter = LoginRateLimiter(redis)
+                               socket_connect_timeout=1 if is_dev_sqlite else 2,
+                               socket_timeout=1 if is_dev_sqlite else 2)
+        application.state.login_limiter = (
+            _DevSqliteRateLimiter(redis) if is_dev_sqlite else LoginRateLimiter(redis)
+        )
         if app_settings.database_url:
             engine = create_async_engine(app_settings.database_url.get_secret_value(),
                                          hide_parameters=True, pool_pre_ping=True)
@@ -63,7 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                          app_settings.refresh_token_ttl_seconds)
             if app_settings.jwt_secret is not None else None
         )
-        denylist = RedisTokenDenylist(redis)
+        denylist = _DevSqliteTokenDenylist(redis) if is_dev_sqlite else RedisTokenDenylist(redis)
         application.state.refresh_use_case = (
             RefreshSession(token_service, denylist) if token_service else None
         )
@@ -152,6 +206,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(onboarding)
     application.include_router(uploads_router)
     application.include_router(trips_router)
+    application.include_router(analytics_router)
     return application
 
 

@@ -9,7 +9,7 @@ def test_inner_layers_depend_only_on_python_and_inner_layers():
     for layer in ("domain", "application"):
         allowed = ("app.domain",) if layer == "domain" else ("app.domain", "app.application")
         for path in (root / layer).rglob("*.py"):
-            for node in ast.walk(ast.parse(path.read_text())):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if isinstance(node, ast.Import):
                     modules = [alias.name for alias in node.names]
                 elif isinstance(node, ast.ImportFrom):

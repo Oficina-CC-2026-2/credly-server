@@ -455,6 +455,8 @@ async def close_trip(
 
     totals_by_cat, total_amount = _compute_aggregates(list(expenses), cat_map)
     now = datetime.now(timezone.utc)
+    trip.closed_at = now
+    trip.approval_status = "aguardando_aprovacao"
 
     summary = TripSummary(
         total=total_amount,

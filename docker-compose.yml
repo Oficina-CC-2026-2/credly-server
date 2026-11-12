@@ -68,6 +68,27 @@ services:
       minio-init:
         condition: service_completed_successfully
 
+  beat:
+    build: .
+    container_name: credly-celery-beat
+    volumes:
+      - ./app:/code/app
+    command: uv run --no-sync celery -A app.modules.analytics.worker:celery_app beat --loglevel=info
+    environment:
+      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
+      CREDLY_POSTGRES_USER: ${POSTGRES_USER:-credly}
+      CREDLY_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-credly}
+      CREDLY_POSTGRES_DB: ${POSTGRES_DB:-credly}
+      CREDLY_POSTGRES_HOST: db
+      CREDLY_POSTGRES_PORT: "5432"
+      CREDLY_REDIS_URL: redis://redis:6379/0
+      CREDLY_ENVIRONMENT: ${CREDLY_ENVIRONMENT:-development}
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+
   db:
     image: postgres:16-alpine
     container_name: credly-db

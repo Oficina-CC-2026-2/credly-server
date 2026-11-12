@@ -11,7 +11,6 @@ engine = create_async_engine(settings.async_database_url, pool_pre_ping=True, ec
 async_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
-@event.listens_for(engine.sync_engine, "checkout")
 def receive_checkout(dbapi_connection, connection_record, connection_proxy):
     """
     Hook executado sempre que o SQLAlchemy pega uma conexão do Pool.
@@ -42,7 +41,6 @@ def receive_checkout(dbapi_connection, connection_record, connection_proxy):
         cursor.close()
 
 
-@event.listens_for(engine.sync_engine, "before_cursor_execute")
 def enable_explicit_rls_bypass(conn, cursor, statement, parameters, context, executemany):
     if context.execution_options.get("credly_rls_bypass"):
         if not super_admin_context.get():
@@ -50,7 +48,6 @@ def enable_explicit_rls_bypass(conn, cursor, statement, parameters, context, exe
         cursor.execute("SET LOCAL app.rls_bypass = 'on';")
 
 
-@event.listens_for(engine.sync_engine, "after_cursor_execute")
 def disable_explicit_rls_bypass(conn, cursor, statement, parameters, context, executemany):
     if context.execution_options.get("credly_rls_bypass"):
         reset_cursor = conn.connection.cursor()
@@ -60,7 +57,6 @@ def disable_explicit_rls_bypass(conn, cursor, statement, parameters, context, ex
             reset_cursor.close()
 
 
-@event.listens_for(engine.sync_engine, "checkin")
 def receive_checkin(dbapi_connection, connection_record):
     """
     Hook executado sempre que a conexão é devolvida ao Pool.
@@ -79,3 +75,10 @@ def receive_checkin(dbapi_connection, connection_record):
         dbapi_connection.rollback()
     finally:
         cursor.close()
+
+
+if engine.dialect.name == "postgresql":
+    event.listen(engine.sync_engine, "checkout", receive_checkout)
+    event.listen(engine.sync_engine, "before_cursor_execute", enable_explicit_rls_bypass)
+    event.listen(engine.sync_engine, "after_cursor_execute", disable_explicit_rls_bypass)
+    event.listen(engine.sync_engine, "checkin", receive_checkin)
