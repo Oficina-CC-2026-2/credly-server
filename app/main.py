@@ -23,6 +23,7 @@ from app.presentation.http.routes import create_system_router
 from app.presentation.http.sprint3 import tenants, categories, onboarding
 from app.presentation.http.uploads import router as uploads_router
 from app.presentation.http.trips import router as trips_router
+from app.presentation.http.super_admin_dashboard import router as dashboard_router
 from app.core.object_storage import S3ReceiptStorage
 
 
@@ -141,6 +142,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(onboarding)
     application.include_router(uploads_router)
     application.include_router(trips_router)
+    application.include_router(dashboard_router)
     return application
 
 
