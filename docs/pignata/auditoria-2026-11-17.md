@@ -51,11 +51,11 @@ Inventário de todos os arquivos rastreados da revisão escolhida, referências 
 | [#10](https://github.com/Oficina-CC-2026-2/credly-web/pull/10) | OPEN | `feat/S5-09-painel-kanban-aprovacao` → `merge-Sprint-4` |
 | [#9](https://github.com/Oficina-CC-2026-2/credly-web/pull/9) | OPEN | `feat/onda2-s6-16-super-admin` → `merge-Sprint-4` |
 | [#8](https://github.com/Oficina-CC-2026-2/credly-web/pull/8) | OPEN | `feat/s6-07-homolog` → `merge-Sprint-4` |
-| [#7](https://github.com/Oficina-CC-2026-2/credly-web/pull/7) | OPEN | `codex/credly-frontend-sprints` → `merge-Sprint-4` |
+| [#7](https://github.com/Oficina-CC-2026-2/credly-web/pull/7) | OPEN | referência histórica do PR → `merge-Sprint-4` |
 | [#6](https://github.com/Oficina-CC-2026-2/credly-web/pull/6) | OPEN | `fix/sprint-4-pignata-s4-11-13-14` → `main` |
-| [#5](https://github.com/Oficina-CC-2026-2/credly-web/pull/5) | OPEN | `codex/sprint-4-pignata-mobile` → `feature/sprint-3-pignata-frontend` |
-| [#4](https://github.com/Oficina-CC-2026-2/credly-web/pull/4) | OPEN | `feature/sprint-3-pignata-frontend` → `codex/auth-multitenant-access` |
-| [#3](https://github.com/Oficina-CC-2026-2/credly-web/pull/3) | OPEN | `codex/auth-multitenant-access` → `feat/frontend-landing-api-integration` |
+| [#5](https://github.com/Oficina-CC-2026-2/credly-web/pull/5) | OPEN | referência histórica do PR → `feature/sprint-3-pignata-frontend` |
+| [#4](https://github.com/Oficina-CC-2026-2/credly-web/pull/4) | OPEN | `feature/sprint-3-pignata-frontend` → referência histórica do PR |
+| [#3](https://github.com/Oficina-CC-2026-2/credly-web/pull/3) | OPEN | referência histórica do PR → `feat/frontend-landing-api-integration` |
 | [#2](https://github.com/Oficina-CC-2026-2/credly-web/pull/2) | OPEN | `feat/frontend-landing-api-integration` → `main` |
 
 ## Dependências confirmadas

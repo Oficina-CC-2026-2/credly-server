@@ -1,6 +1,6 @@
 # Onda 1 — S5-03 e S5-04 — Pedro Pignata
 
-Revalidação em 17/11/2026. Destino solicitado: `main`. Branch: `codex/pignata-onda1-main`.
+Revalidação em 17/11/2026. Destino solicitado: `main`. Branch: `pignata-onda1-main`.
 
 ## Implementação por história
 
