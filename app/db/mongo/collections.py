@@ -157,6 +157,7 @@ class ApprovalAuditCollection(Protocol):
         antes: dict[str, Any],
         depois: dict[str, Any],
         data: datetime | None = None,
+        batch_id: str | None = None,
     ) -> dict[str, Any]:
         ...
 

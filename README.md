@@ -309,8 +309,9 @@ estiver em `revisar` ou com a nota ainda no OCR (`receipt.ocr_status` em
 
 | Método | Rota | Quem | Resultado |
 |---|---|---|---|
-| GET | `/approvals/trips` | `admin` | fila do tenant em `aguardando_aprovacao`, sem as viagens do próprio aprovador |
+| GET | `/approvals/trips` | `admin` | fila do tenant em `aguardando_aprovacao`, sem as viagens do próprio aprovador; cada item traz `compliant`, e `compliant_only=true` filtra só as conformes |
 | POST | `/trips/{id}/approve` | `admin` | viagem `aprovada` |
+| POST | `/approvals/trips/approve` | `admin` | aprova em lote até 50 viagens conformes; as demais voltam em `skipped` com o motivo |
 | POST | `/trips/{id}/reject` | `admin` | viagem `rejeitada`; corpo `{"reason": "..."}` obrigatório |
 | POST | `/expenses/{id}/approve` | `admin` | despesa `aprovada` |
 | POST | `/expenses/{id}/reject` | `admin` | despesa `rejeitada`; motivo obrigatório |
@@ -320,6 +321,15 @@ ninguém decide a própria viagem nem as despesas dela. Cada decisão grava na
 coleção `approval_audit` do MongoDB quem decidiu, quando, o motivo e os
 estados anterior e posterior. Se a trilha de auditoria falhar, a decisão é
 desfeita e a API responde `503`.
+
+Uma viagem é **conforme** (apta à aprovação em lote da S5-14) quando todas as
+despesas têm `policy_status = conforme`, nenhuma foi rejeitada e nenhuma está em
+`revisar` ou com a nota no OCR. O lote é parcial por regra de negócio: as
+viagens aptas são aprovadas e as demais voltam com `code` (`nao_encontrada`,
+`propria_viagem`, `fora_da_fila` ou `nao_conforme`) e motivo. Para falha de
+infraestrutura vale tudo ou nada: se a auditoria falhar, nenhuma é aprovada
+(`503`). Cada aprovação gera sua auditoria com o mesmo `batch_id` e a
+notificação ao dono.
 
 ### Notificações de aprovação — S5-12 e S5-15
 

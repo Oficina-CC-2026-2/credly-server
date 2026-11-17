@@ -306,6 +306,21 @@ Resposta `200 OK`:
 
 `GET /approvals/trips?page=1&page_size=20`, apenas `admin`. Lista as viagens do tenant do token em `aguardando_aprovacao`, mais antigas primeiro, sem as viagens do próprio aprovador. A resposta segue o formato paginado de `GET /trips`.
 
+## Aprovação em lote (S5-14)
+
+`POST /approvals/trips/approve`, apenas `admin`. Corpo: `{"trip_ids": [uuid, ...]}`, com 1 a 50 ids. Ids repetidos são ignorados e campos extras são rejeitados com `422`.
+
+Resposta `200`: `{"batch_id": uuid, "approved": [TripResponse], "skipped": [{"trip_id", "code", "reason"}]}`. `skipped` segue a ordem do pedido. Códigos:
+
+| `code` | Quando |
+| --- | --- |
+| `nao_encontrada` | Viagem inexistente ou de outro tenant |
+| `propria_viagem` | Viagem do próprio aprovador |
+| `fora_da_fila` | Viagem que não está em `aguardando_aprovacao` |
+| `nao_conforme` | Alguma despesa com alerta, violação ou sem avaliação de política, rejeitada, em revisão ou com OCR pendente |
+
+Se a auditoria falhar, nenhuma viagem é aprovada e a resposta é `503`. A fila `GET /approvals/trips` informa, em cada item, `compliant`, `noncompliance_reason`, `expense_count` e `total`, e aceita `compliant_only=true`.
+
 ## Aprovar ou rejeitar viagem e despesa (S5-08)
 
 Somente um usuário `admin` do mesmo tenant pode decidir. O gestor não pode decidir a própria viagem nem suas despesas. A viagem precisa estar em `aguardando_aprovacao`; uma decisão repetida responde `409 Conflict`.

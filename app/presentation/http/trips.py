@@ -9,7 +9,7 @@ from fastapi import (
     APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status,
 )
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
@@ -58,6 +58,9 @@ from app.presentation.http.trip_schemas import (
     ExpenseCreate,
     ExpenseOcrResponse,
     ExpenseResponse,
+    BatchApprovalRequest,
+    BatchApprovalResponse,
+    BatchSkippedTrip,
     ExpenseUpdate,
     ReceiptResponse,
     RejectionRequest,
@@ -65,6 +68,8 @@ from app.presentation.http.trip_schemas import (
     TripCloseResponse,
     TripCreate,
     TripDetailResponse,
+    PendingTripListResponse,
+    PendingTripResponse,
     TripListResponse,
     TripResponse,
     TripSummary,
@@ -506,26 +511,91 @@ async def close_trip(
 # S5-08: Aprovação e rejeição
 # =============================================================================
 
+# --- S5-14: conformidade da viagem -------------------------------------------
+# Regra única, usada na fila (filtro SQL + motivo) e na aprovação em lote.
+
+def _noncompliance_reason(expenses: list[Expense]) -> str | None:
+    if any(e.status == "rejeitada" for e in expenses):
+        return "Há despesa rejeitada"
+    if any(_blocks_submission(e) for e in expenses):
+        return "Há despesa em processamento ou revisão"
+    if any(e.policy_status in ("alerta", "violacao") for e in expenses):
+        return "Há despesa com alerta ou violação de política"
+    if any(e.policy_status is None for e in expenses):
+        return "Há despesa sem avaliação de política"
+    return None
+
+
+def _has_noncompliant_expense():
+    """Equivalente SQL de ``_noncompliance_reason(...) is not None``."""
+    ocr_running = (
+        select(Receipt.id)
+        .where(
+            Receipt.expense_id == Expense.id,
+            Receipt.tenant_id == Expense.tenant_id,
+            Receipt.ocr_status.in_(tuple(_OCR_IN_PROGRESS)),
+        )
+        .exists()
+    )
+    return (
+        select(Expense.id)
+        .where(
+            Expense.trip_id == Trip.id,
+            Expense.tenant_id == Trip.tenant_id,
+            or_(
+                Expense.policy_status.is_(None),
+                Expense.policy_status != "conforme",
+                Expense.status.in_(("rejeitada", "revisar", "processando")),
+                ocr_running,
+            ),
+        )
+        .exists()
+    )
+
+
+async def _expenses_by_trip(
+    db: AsyncSession, tenant_id: UUID, trip_ids: list[UUID]
+) -> dict[UUID, list[Expense]]:
+    grouped: dict[UUID, list[Expense]] = {trip_id: [] for trip_id in trip_ids}
+    if not trip_ids:
+        return grouped
+    expenses = (
+        await db.scalars(
+            select(Expense)
+            .options(selectinload(Expense.receipt))
+            .where(Expense.tenant_id == tenant_id, Expense.trip_id.in_(trip_ids))
+        )
+    ).all()
+    for expense in expenses:
+        grouped[expense.trip_id].append(expense)
+    return grouped
+
+
 @router.get(
     "/approvals/trips",
-    response_model=TripListResponse,
+    response_model=PendingTripListResponse,
     status_code=status.HTTP_200_OK,
     summary="Fila de aprovação",
     description="Viagens do tenant em `aguardando_aprovacao`, mais antigas primeiro. "
     "O tenant vem do token e as viagens do próprio aprovador ficam de fora, "
-    "porque ninguém aprova a própria viagem. Apenas `admin`.",
+    "porque ninguém aprova a própria viagem. Cada item informa se a viagem é "
+    "`compliant` (apta à aprovação em lote); `compliant_only=true` filtra só essas. "
+    "Apenas `admin`.",
 )
 async def list_pending_approvals(
     user: Approver,
     db: Session,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-) -> TripListResponse:
-    filters = (
+    compliant_only: bool = Query(False),
+) -> PendingTripListResponse:
+    filters = [
         Trip.tenant_id == user.tenant_id,
         Trip.status == TripStatus.aguardando_aprovacao,
         Trip.user_id != user.id,
-    )
+    ]
+    if compliant_only:
+        filters.append(~_has_noncompliant_expense())
     total = await db.scalar(select(func.count(Trip.id)).where(*filters)) or 0
     trips = (
         await db.scalars(
@@ -536,12 +606,19 @@ async def list_pending_approvals(
             .limit(page_size)
         )
     ).all()
-    return TripListResponse(
-        items=[TripResponse.model_validate(t) for t in trips],
-        page=page,
-        page_size=page_size,
-        total=total,
-    )
+    expenses = await _expenses_by_trip(db, user.tenant_id, [t.id for t in trips])
+    items = []
+    for trip in trips:
+        trip_expenses = expenses[trip.id]
+        reason = _noncompliance_reason(trip_expenses)
+        items.append(PendingTripResponse(
+            **TripResponse.model_validate(trip).model_dump(),
+            expense_count=len(trip_expenses),
+            total=sum((e.amount for e in trip_expenses), Decimal("0.00")),
+            compliant=reason is None,
+            noncompliance_reason=reason,
+        ))
+    return PendingTripListResponse(items=items, page=page, page_size=page_size, total=total)
 
 
 async def _record_decision(
@@ -585,21 +662,23 @@ async def _trip_for_decision(
     return trip
 
 
-async def _decide_trip(
-    trip_id: UUID,
+async def _apply_trip_decision(
+    trip: Trip,
     decision: TripStatus,
     reason: str | None,
     user: AuthenticatedUser,
     db: AsyncSession,
     audit: ApprovalAuditCollection,
-    notifier: ApprovalNotifier,
-    background: BackgroundTasks,
-) -> TripResponse:
-    trip = await _trip_for_decision(trip_id, user, db)
+    batch_id: UUID | None = None,
+) -> None:
+    """Muda o estado e grava a auditoria; o commit fica com quem chama."""
     before = _trip_audit_snapshot(trip)
     trip.status = decision
     await db.flush()
     after = _trip_audit_snapshot(trip)
+    fields: dict[str, object] = {}
+    if batch_id is not None:
+        fields["batch_id"] = str(batch_id)
     await _record_decision(
         db,
         audit,
@@ -611,7 +690,22 @@ async def _decide_trip(
         reason=reason,
         antes=before,
         depois=after,
+        **fields,
     )
+
+
+async def _decide_trip(
+    trip_id: UUID,
+    decision: TripStatus,
+    reason: str | None,
+    user: AuthenticatedUser,
+    db: AsyncSession,
+    audit: ApprovalAuditCollection,
+    notifier: ApprovalNotifier,
+    background: BackgroundTasks,
+) -> TripResponse:
+    trip = await _trip_for_decision(trip_id, user, db)
+    await _apply_trip_decision(trip, decision, reason, user, db, audit)
     await db.commit()
     await db.refresh(trip)
     snapshot = await _trip_snapshot(db, trip)
@@ -642,6 +736,83 @@ async def approve_trip(
 ) -> TripResponse:
     return await _decide_trip(
         trip_id, TripStatus.aprovada, None, user, db, audit, notifier, background
+    )
+
+
+@router.post(
+    "/approvals/trips/approve",
+    response_model=BatchApprovalResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Aprovar viagens em lote",
+    description="Aprova de uma vez até 50 viagens selecionadas no Kanban. Só entram "
+    "viagens do tenant em `aguardando_aprovacao`, de outro usuário e conformes; as demais "
+    "voltam em `skipped` com o motivo, sem impedir as outras. Cada aprovação gera sua "
+    "auditoria (com o mesmo `batch_id`) e a notificação ao dono. Se a auditoria falhar, "
+    "nada é aprovado (`503`). Apenas `admin`.",
+)
+async def approve_trips_batch(
+    body: BatchApprovalRequest,
+    user: Approver,
+    db: Session,
+    audit: ApprovalAudit,
+    notifier: Notifier,
+    background: BackgroundTasks,
+) -> BatchApprovalResponse:
+    requested = list(dict.fromkeys(body.trip_ids))  # remove repetidos, mantém a ordem
+    # Ordem estável no lock evita deadlock entre dois lotes concorrentes.
+    locked = (
+        await db.scalars(
+            select(Trip)
+            .where(Trip.tenant_id == user.tenant_id, Trip.id.in_(requested))
+            .order_by(Trip.id)
+            .with_for_update()
+        )
+    ).all()
+    trips = {trip.id: trip for trip in locked}
+    expenses = await _expenses_by_trip(db, user.tenant_id, list(trips))
+
+    batch_id = uuid4()
+    approved: list[Trip] = []
+    skipped: list[BatchSkippedTrip] = []
+    for trip_id in requested:
+        trip = trips.get(trip_id)
+        if trip is None:
+            skipped.append(BatchSkippedTrip(
+                trip_id=trip_id, code="nao_encontrada", reason="Viagem não encontrada"))
+        elif trip.user_id == user.id:
+            skipped.append(BatchSkippedTrip(
+                trip_id=trip_id, code="propria_viagem",
+                reason="O gestor não pode decidir a própria viagem"))
+        elif trip.status != TripStatus.aguardando_aprovacao:
+            skipped.append(BatchSkippedTrip(
+                trip_id=trip_id, code="fora_da_fila",
+                reason="Viagem não está aguardando aprovação"))
+        elif (reason := _noncompliance_reason(expenses[trip_id])) is not None:
+            skipped.append(BatchSkippedTrip(trip_id=trip_id, code="nao_conforme", reason=reason))
+        else:
+            await _apply_trip_decision(
+                trip, TripStatus.aprovada, None, user, db, audit, batch_id=batch_id
+            )
+            approved.append(trip)
+
+    if approved:
+        await db.commit()
+        decided_by = await _approver_name(db, user)
+        for trip in approved:
+            await db.refresh(trip)
+            snapshot = await _trip_snapshot(db, trip)
+            if snapshot is not None:
+                background.add_task(
+                    notifier.trip_decided, snapshot,
+                    approved=True, reason=None, decided_by=decided_by,
+                )
+    else:
+        await db.rollback()  # libera os locks
+
+    return BatchApprovalResponse(
+        batch_id=batch_id,
+        approved=[TripResponse.model_validate(trip) for trip in approved],
+        skipped=skipped,
     )
 
 
