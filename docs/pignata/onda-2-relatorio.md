@@ -1,10 +1,10 @@
 # Onda 2 — S5-06 e S6-16 — Pedro Pignata
 
-Revalidação e consolidação em 17/11/2026. Branch `pignata-onda2-main`; destino `main`. Entrega vinculada à Onda 1 [PR #27](https://github.com/Oficina-CC-2026-2/credly-server/pull/27).
+Revalidação e consolidação em 17/11/2026. Branch `pignata-onda2-main`; destino `main`. Entrega vinculada à Onda 1 [PR #29](https://github.com/Oficina-CC-2026-2/credly-server/pull/29).
 
 ## Ordem de revisão e integração
 
-Este PR é cumulativo porque a main ainda não contém a fundação S3/S4. Revisar e mesclar primeiro o PR #27. Depois a comparação deste PR conterá a Onda 2. Nenhum merge automático foi realizado. A linha de trabalho conserva as atualizações S6-01/S6-03 de `merge-Sprint-4` (`b22d897`) e a S5-02 da Mariana. Não traz Kanban, aprovação, analytics do gestor, worker nem infraestrutura de `Prototipo_Final`.
+Este PR é cumulativo porque a main ainda não contém a fundação S3/S4. Revisar e mesclar primeiro o PR #29. Depois a comparação deste PR conterá a Onda 2. Nenhum merge automático foi realizado. A linha de trabalho conserva as atualizações S6-01/S6-03 de `merge-Sprint-4` (`b22d897`) e a S5-02 da Mariana. Não traz Kanban, aprovação, analytics do gestor, worker nem infraestrutura de `Prototipo_Final`.
 
 ## S5-06 — Revalidação de política
 
@@ -54,7 +54,7 @@ O Web fica em PR próprio, pois são repositórios diferentes. Tela `/app/super-
 - Web: `npm ci`, lint, typecheck, **91 testes**, build passaram. Instalação registrou 16 alertas de dependências (12 moderados e 4 altos); lockfile preservado, sem atualização ampla fora da onda.
 - `git diff --check`: passou.
 
-O workflow existente do servidor roda em PRs para main, com PostgreSQL 15. O PR #27 passou [neste job](https://github.com/Oficina-CC-2026-2/credly-server/actions/runs/44098813055/job/134092973620): 220 aprovados e 2 pulados. Esse CI não provisiona MongoDB: a prova com Mongo real acima é local, e não se afirma o contrário. Esta revisão não altera workflows; a credencial disponível não possui escopo workflow.
+O workflow existente do servidor roda em PRs para main, com PostgreSQL 15. O PR #29 passou [neste job](https://github.com/Oficina-CC-2026-2/credly-server/actions/runs/44098813055/job/134092973620): 220 aprovados e 2 pulados. Esse CI não provisiona MongoDB: a prova com Mongo real acima é local, e não se afirma o contrário. Esta revisão não altera workflows; a credencial disponível não possui escopo workflow.
 
 ## Arquivos e dependências
 
