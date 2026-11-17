@@ -1,0 +1,481 @@
+{
+  "metadata": {
+    "description": "Base sintetica de 30 cupons fiscais para benchmark S5-13 e artigo S6-12",
+    "seed": 42,
+    "total_receipts": 30,
+    "categories_catalog": [
+      {
+        "id": "cat-food-01",
+        "name": "Alimentação"
+      },
+      {
+        "id": "cat-transport-01",
+        "name": "Transporte"
+      },
+      {
+        "id": "cat-lodging-01",
+        "name": "Hospedagem"
+      },
+      {
+        "id": "cat-health-01",
+        "name": "Saúde"
+      },
+      {
+        "id": "cat-office-01",
+        "name": "Material de Escritório"
+      }
+    ]
+  },
+  "receipts": [
+    {
+      "id": "nota_01",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "RESTAURANTE SABOR DO CERRADO LTDA\nCNPJ: 10.433.218/0001-93\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 ALMOCO EXECUTIVO .... R$ 280,84\nVALOR TOTAL R$ 280,84\nEMISSAO: 2026-10-06 12:34:10\nCHAVE DE ACESSO: 53261110433218000193650010000123451000123456\n",
+      "typed_amount": 280.84,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 280.84,
+        "expense_date": "2026-10-06",
+        "issuer_cnpj": "10433218000193",
+        "category_id": "cat-food-01",
+        "category_name": "Alimentação"
+      }
+    },
+    {
+      "id": "nota_02",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "PADARIA E CONFEITARIA PAO QUENTE LTDA\nCNP J 00.133.890/0001-00\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 CAFE EXPRESSO .... R$ 109,49\nVALOR T0TAL R$ 109,49\nEMISSAO: 05/11/2026 12:34:10\nCHAVE DE ACESSO: 53261100133890000100650010000123451000123456\n",
+      "typed_amount": 109.49,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 109.49,
+        "expense_date": "2026-11-05",
+        "issuer_cnpj": "00133890000100",
+        "category_id": "cat-food-01",
+        "category_name": "Alimentação"
+      }
+    },
+    {
+      "id": "nota_03",
+      "noise_profile": "heavy",
+      "scenario": "com_cpf_lgpd",
+      "ocr_text": "BISTRO BRASILIA GASTRONOMIA LTDA\nCNP J 86.379.402/OOO1-64\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 235.116.155-69\nITEM 001 REFEICAO CORPORATIVA .... RS171.36\nVALOR T0TAL RS171.36\nEMISSA0 2026-10-28 12:34:10\nCHAVE DE ACESSO: 53261186379402000164650010000123451000123456\n",
+      "typed_amount": 171.36,
+      "synthetic_cpf": "235.116.155-69",
+      "expected": {
+        "amount": 171.36,
+        "expense_date": "2026-10-28",
+        "issuer_cnpj": "86379402000164",
+        "category_id": "cat-food-01",
+        "category_name": "Alimentação"
+      }
+    },
+    {
+      "id": "nota_04",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "CHURRASCARIA FOGO DO SUL LTDA\nCNPJ: 94.078.161/0001-41\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 ALMOCO RODIZIO EXECUTIVO .... R$ 150,77\nVALOR TOTAL R$ 150,77\nEMISSAO: 05/11/2026 12:34:10\nCHAVE DE ACESSO: 53261194078161000141650010000123451000123456\n",
+      "typed_amount": 150.77,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 150.77,
+        "expense_date": "2026-11-05",
+        "issuer_cnpj": "94078161000141",
+        "category_id": "cat-food-01",
+        "category_name": "Alimentação"
+      }
+    },
+    {
+      "id": "nota_05",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "CANTINA MASSA ARTESANAL EIRELI\nCNP J 95.931.034/0001-06\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 ALMOCO PRATO EXECUTIVO .... R$ 396,70\nVALOR T0TAL R$ 396,70\nEMISSAO: 2026-10-06 12:34:10\nCHAVE DE ACESSO: 53261195931034000106650010000123451000123456\n",
+      "typed_amount": 396.7,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 396.7,
+        "expense_date": "2026-10-06",
+        "issuer_cnpj": "95931034000106",
+        "category_id": "cat-food-01",
+        "category_name": "Alimentação"
+      }
+    },
+    {
+      "id": "nota_06",
+      "noise_profile": "heavy",
+      "scenario": "divergencia_valor",
+      "ocr_text": "CAFETERIA GRAO NOBRE TORREFACAO LTDA\nCNP J 16.475.255/OOO1-40\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 192.832.764-85\nITEM 001 CAFE COADO ESPECIAL .... RS315.70\nVALOR T0TAL RS315.70\nEMISSA0 14/10/2026 12:34:10\nCHAVE DE ACESSO: 53261116475255000140650010000123451000123456\n",
+      "typed_amount": 340.7,
+      "synthetic_cpf": "192.832.764-85",
+      "expected": {
+        "amount": 315.7,
+        "expense_date": "2026-10-14",
+        "issuer_cnpj": "16475255000140",
+        "category_id": "cat-food-01",
+        "category_name": "Alimentação"
+      }
+    },
+    {
+      "id": "nota_07",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "LANCHONETE ESQUINA DO SABOR ME\nCNPJ: 83.503.056/0001-96\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 ALMOCO COMERCIAL .... R$ 51,46\nVALOR TOTAL R$ 51,46\nEMISSAO: 2026-10-18 12:34:10\nCHAVE DE ACESSO: 53261183503056000196650010000123451000123456\n",
+      "typed_amount": 51.46,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 51.46,
+        "expense_date": "2026-10-18",
+        "issuer_cnpj": "83503056000196",
+        "category_id": "cat-food-01",
+        "category_name": "Alimentação"
+      }
+    },
+    {
+      "id": "nota_08",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "DOCERIA E CAFE CENTRAL LTDA\nCNP J 95.376.724/0001-40\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 CAFE CAPPUCCINO .... R$ 130,40\nVALOR T0TAL R$ 130,40\nEMISSAO: 09/10/2026 12:34:10\nCHAVE DE ACESSO: 53261195376724000140650010000123451000123456\n",
+      "typed_amount": 130.4,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 130.4,
+        "expense_date": "2026-10-09",
+        "issuer_cnpj": "95376724000140",
+        "category_id": "cat-food-01",
+        "category_name": "Alimentação"
+      }
+    },
+    {
+      "id": "nota_09",
+      "noise_profile": "heavy",
+      "scenario": "com_cpf_lgpd",
+      "ocr_text": "AUTO POSTO AVENIDA COMBUSTIVEIS SA\nCNP J 88.496.965/OOO1-68\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 287.101.226-13\nITEM 001 GASOLINA COMUM 32,40L .... RS458.83\nVALOR T0TAL RS458.83\nEMISSA0 2026-10-15 12:34:10\nCHAVE DE ACESSO: 53261188496965000168650010000123451000123456\n",
+      "typed_amount": 458.83,
+      "synthetic_cpf": "287.101.226-13",
+      "expected": {
+        "amount": 458.83,
+        "expense_date": "2026-10-15",
+        "issuer_cnpj": "88496965000168",
+        "category_id": "cat-transport-01",
+        "category_name": "Transporte"
+      }
+    },
+    {
+      "id": "nota_10",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "UBER DO BRASIL TECNOLOGIA LTDA\nCNPJ: 91.669.784/0001-09\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 VIAGEM CORPORATIVA AEROPORTO .... R$ 399,09\nVALOR TOTAL R$ 399,09\nEMISSAO: 05/11/2026 12:34:10\nCHAVE DE ACESSO: 53261191669784000109650010000123451000123456\n",
+      "typed_amount": 399.09,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 399.09,
+        "expense_date": "2026-11-05",
+        "issuer_cnpj": "91669784000109",
+        "category_id": "cat-transport-01",
+        "category_name": "Transporte"
+      }
+    },
+    {
+      "id": "nota_11",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "ESTACIONAMENTO CENTRAL PARK LTDA\nCNP J 01.845.146/0001-09\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 ESTACIONAMENTO DIARIA .... R$ 221,00\nVALOR T0TAL R$ 221,00\nEMISSAO: 2026-10-11 12:34:10\nCHAVE DE ACESSO: 53261101845146000109650010000123451000123456\n",
+      "typed_amount": 221.0,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 221.0,
+        "expense_date": "2026-10-11",
+        "issuer_cnpj": "01845146000109",
+        "category_id": "cat-transport-01",
+        "category_name": "Transporte"
+      }
+    },
+    {
+      "id": "nota_12",
+      "noise_profile": "heavy",
+      "scenario": "divergencia_valor",
+      "ocr_text": "POSTO PLANALTO DERIVADOS DE PETROLEO LTDA\nCNP J 48.281.489/OOO1-43\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 288.095.701-03\nITEM 001 GASOLINA ADITIVADA 28,10L .... RS89.37\nVALOR T0TAL RS89.37\nEMISSA0 13/10/2026 12:34:10\nCHAVE DE ACESSO: 53261148281489000143650010000123451000123456\n",
+      "typed_amount": 114.37,
+      "synthetic_cpf": "288.095.701-03",
+      "expected": {
+        "amount": 89.37,
+        "expense_date": "2026-10-13",
+        "issuer_cnpj": "48281489000143",
+        "category_id": "cat-transport-01",
+        "category_name": "Transporte"
+      }
+    },
+    {
+      "id": "nota_13",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "99 TECNOLOGIA TRANSPORTE URBANO LTDA\nCNPJ: 54.303.911/0001-17\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 DESLOCAMENTO CORPORATIVO UBER/99 .... R$ 379,51\nVALOR TOTAL R$ 379,51\nEMISSAO: 2026-11-01 12:34:10\nCHAVE DE ACESSO: 53261154303911000117650010000123451000123456\n",
+      "typed_amount": 379.51,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 379.51,
+        "expense_date": "2026-11-01",
+        "issuer_cnpj": "54303911000117",
+        "category_id": "cat-transport-01",
+        "category_name": "Transporte"
+      }
+    },
+    {
+      "id": "nota_14",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "AUTO POSTO EIXO NORTE LTDA\nCNP J 82.278.248/0001-83\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 ABASTECIMENTO GASOLINA COMUM .... R$ 207,62\nVALOR T0TAL R$ 207,62\nEMISSAO: 08/11/2026 12:34:10\nCHAVE DE ACESSO: 53261182278248000183650010000123451000123456\n",
+      "typed_amount": 207.62,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 207.62,
+        "expense_date": "2026-11-08",
+        "issuer_cnpj": "82278248000183",
+        "category_id": "cat-transport-01",
+        "category_name": "Transporte"
+      }
+    },
+    {
+      "id": "nota_15",
+      "noise_profile": "heavy",
+      "scenario": "com_cpf_lgpd",
+      "ocr_text": "GARAGEM ROTATIVA ASA SUL LTDA\nCNP J 38.346.578/OOO1-77\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 315.098.393-21\nITEM 001 ESTACIONAMENTO ROTATIVO 4H .... RS75.44\nVALOR T0TAL RS75.44\nEMISSA0 2026-10-29 12:34:10\nCHAVE DE ACESSO: 53261138346578000177650010000123451000123456\n",
+      "typed_amount": 75.44,
+      "synthetic_cpf": "315.098.393-21",
+      "expected": {
+        "amount": 75.44,
+        "expense_date": "2026-10-29",
+        "issuer_cnpj": "38346578000177",
+        "category_id": "cat-transport-01",
+        "category_name": "Transporte"
+      }
+    },
+    {
+      "id": "nota_16",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "REDE POSTOS CAPITAL COMBUSTIVEIS SA\nCNPJ: 01.031.051/0001-43\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 GASOLINA ADITIVADA 40,00L .... R$ 126,63\nVALOR TOTAL R$ 126,63\nEMISSAO: 02/11/2026 12:34:10\nCHAVE DE ACESSO: 53261101031051000143650010000123451000123456\n",
+      "typed_amount": 126.63,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 126.63,
+        "expense_date": "2026-11-02",
+        "issuer_cnpj": "01031051000143",
+        "category_id": "cat-transport-01",
+        "category_name": "Transporte"
+      }
+    },
+    {
+      "id": "nota_17",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "HOTEL NACIONAL BRASILIA LTDA\nCNP J 73.829.973/0001-01\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 DIARIA HOSPEDAGEM STANDARD .... R$ 375,78\nVALOR T0TAL R$ 375,78\nEMISSAO: 2026-10-31 12:34:10\nCHAVE DE ACESSO: 53261173829973000101650010000123451000123456\n",
+      "typed_amount": 375.78,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 375.78,
+        "expense_date": "2026-10-31",
+        "issuer_cnpj": "73829973000101",
+        "category_id": "cat-lodging-01",
+        "category_name": "Hospedagem"
+      }
+    },
+    {
+      "id": "nota_18",
+      "noise_profile": "heavy",
+      "scenario": "divergencia_valor",
+      "ocr_text": "POUSADA PLANALTO HOTELARIA LTDA\nCNP J 31.165.667/OOO1-78\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 106.513.338-30\nITEM 001 HOSPEDAGEM EXECUTIVA 1 NOITE .... RS317.10\nVALOR T0TAL RS317.10\nEMISSA0 04/10/2026 12:34:10\nCHAVE DE ACESSO: 53261131165667000178650010000123451000123456\n",
+      "typed_amount": 342.1,
+      "synthetic_cpf": "106.513.338-30",
+      "expected": {
+        "amount": 317.1,
+        "expense_date": "2026-10-04",
+        "issuer_cnpj": "31165667000178",
+        "category_id": "cat-lodging-01",
+        "category_name": "Hospedagem"
+      }
+    },
+    {
+      "id": "nota_19",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "GRAND HOTEL ALVORADA SA\nCNPJ: 72.624.731/0001-19\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 DIARIA HOSPEDAGEM CORPORATIVA .... R$ 376,01\nVALOR TOTAL R$ 376,01\nEMISSAO: 2026-10-29 12:34:10\nCHAVE DE ACESSO: 53261172624731000119650010000123451000123456\n",
+      "typed_amount": 376.01,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 376.01,
+        "expense_date": "2026-10-29",
+        "issuer_cnpj": "72624731000119",
+        "category_id": "cat-lodging-01",
+        "category_name": "Hospedagem"
+      }
+    },
+    {
+      "id": "nota_20",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "FLAT EXECUTIVE SUITES LTDA\nCNP J 81.080.132/0001-72\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 HOSPEDAGEM APARTAMENTO EXECUTIVO .... R$ 234,97\nVALOR T0TAL R$ 234,97\nEMISSAO: 27/10/2026 12:34:10\nCHAVE DE ACESSO: 53261181080132000172650010000123451000123456\n",
+      "typed_amount": 234.97,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 234.97,
+        "expense_date": "2026-10-27",
+        "issuer_cnpj": "81080132000172",
+        "category_id": "cat-lodging-01",
+        "category_name": "Hospedagem"
+      }
+    },
+    {
+      "id": "nota_21",
+      "noise_profile": "heavy",
+      "scenario": "com_cpf_lgpd",
+      "ocr_text": "HOTEL METROPOLITANO CENTRO LTDA\nCNP J 36.026.064/OOO1-09\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 872.343.098-29\nITEM 001 DIARIA HOSPEDAGEM SINGLE .... RS147.30\nVALOR T0TAL RS147.30\nEMISSA0 2026-10-30 12:34:10\nCHAVE DE ACESSO: 53261136026064000109650010000123451000123456\n",
+      "typed_amount": 147.3,
+      "synthetic_cpf": "872.343.098-29",
+      "expected": {
+        "amount": 147.3,
+        "expense_date": "2026-10-30",
+        "issuer_cnpj": "36026064000109",
+        "category_id": "cat-lodging-01",
+        "category_name": "Hospedagem"
+      }
+    },
+    {
+      "id": "nota_22",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "DROGARIA SAUDE TOTAL SA\nCNPJ: 05.009.788/0001-10\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 ANALGESICO .... R$ 47,38\nVALOR TOTAL R$ 47,38\nEMISSAO: 11/10/2026 12:34:10\nCHAVE DE ACESSO: 53261105009788000110650010000123451000123456\n",
+      "typed_amount": 47.38,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 47.38,
+        "expense_date": "2026-10-11",
+        "issuer_cnpj": "05009788000110",
+        "category_id": "cat-health-01",
+        "category_name": "Saúde"
+      }
+    },
+    {
+      "id": "nota_23",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "FARMACIA POPULAR BEM ESTAR LTDA\nCNP J 81.219.136/0001-99\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 KIT PRIMEIROS SOCORROS SAUDE .... R$ 434,45\nVALOR T0TAL R$ 434,45\nEMISSAO: 2026-10-08 12:34:10\nCHAVE DE ACESSO: 53261181219136000199650010000123451000123456\n",
+      "typed_amount": 434.45,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 434.45,
+        "expense_date": "2026-10-08",
+        "issuer_cnpj": "81219136000199",
+        "category_id": "cat-health-01",
+        "category_name": "Saúde"
+      }
+    },
+    {
+      "id": "nota_24",
+      "noise_profile": "heavy",
+      "scenario": "divergencia_valor",
+      "ocr_text": "DROGARIA CENTRAL FARMA LTDA\nCNP J 93.990.916/OOO1-17\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 854.353.462-31\nITEM 001 ANALGESICO COMPRIMIDOS .... RS277.86\nVALOR T0TAL RS277.86\nEMISSA0 12/11/2026 12:34:10\nCHAVE DE ACESSO: 53261193990916000117650010000123451000123456\n",
+      "typed_amount": 302.86,
+      "synthetic_cpf": "854.353.462-31",
+      "expected": {
+        "amount": 277.86,
+        "expense_date": "2026-11-12",
+        "issuer_cnpj": "93990916000117",
+        "category_id": "cat-health-01",
+        "category_name": "Saúde"
+      }
+    },
+    {
+      "id": "nota_25",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "REDE DROGARIAS BRASIL SA\nCNPJ: 47.510.799/0001-20\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 TERMOMETRO DIGITAL SAUDE .... R$ 54,55\nVALOR TOTAL R$ 54,55\nEMISSAO: 2026-10-07 12:34:10\nCHAVE DE ACESSO: 53261147510799000120650010000123451000123456\n",
+      "typed_amount": 54.55,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 54.55,
+        "expense_date": "2026-10-07",
+        "issuer_cnpj": "47510799000120",
+        "category_id": "cat-health-01",
+        "category_name": "Saúde"
+      }
+    },
+    {
+      "id": "nota_26",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "PAPELARIA E INFORMATICA CENTRAL LTDA\nCNP J 38.425.135/0001-71\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 RESMA PAPEL A4 .... R$ 91,51\nVALOR T0TAL R$ 91,51\nEMISSAO: 19/10/2026 12:34:10\nCHAVE DE ACESSO: 53261138425135000171650010000123451000123456\n",
+      "typed_amount": 91.51,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 91.51,
+        "expense_date": "2026-10-19",
+        "issuer_cnpj": "38425135000171",
+        "category_id": "cat-office-01",
+        "category_name": "Material de Escritório"
+      }
+    },
+    {
+      "id": "nota_27",
+      "noise_profile": "heavy",
+      "scenario": "com_cpf_lgpd",
+      "ocr_text": "KALUNGA COMERCIO E INDUSTRIA GRAFICA SA\nCNP J 84.980.841/OOO1-00\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 182.449.353-32\nITEM 001 BLOCO NOTAS ADESIVAS .... RS138.20\nVALOR T0TAL RS138.20\nEMISSA0 2026-10-09 12:34:10\nCHAVE DE ACESSO: 53261184980841000100650010000123451000123456\n",
+      "typed_amount": 138.2,
+      "synthetic_cpf": "182.449.353-32",
+      "expected": {
+        "amount": 138.2,
+        "expense_date": "2026-10-09",
+        "issuer_cnpj": "84980841000100",
+        "category_id": "cat-office-01",
+        "category_name": "Material de Escritório"
+      }
+    },
+    {
+      "id": "nota_28",
+      "noise_profile": "clean",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "SUPRIMENTOS CORPORATIVOS ESCRITORIO LTDA\nCNPJ: 48.740.164/0001-81\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 CARTUCHO TINTA IMPRESSORA .... R$ 24,05\nVALOR TOTAL R$ 24,05\nEMISSAO: 03/10/2026 12:34:10\nCHAVE DE ACESSO: 53261148740164000181650010000123451000123456\n",
+      "typed_amount": 24.05,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 24.05,
+        "expense_date": "2026-10-03",
+        "issuer_cnpj": "48740164000181",
+        "category_id": "cat-office-01",
+        "category_name": "Material de Escritório"
+      }
+    },
+    {
+      "id": "nota_29",
+      "noise_profile": "medium",
+      "scenario": "fluxo_padrao",
+      "ocr_text": "LIVRARIA E PAPELARIA UNIVERSITARIA LTDA\nCNP J 24.278.680/0001-78\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nITEM 001 CADERNO BROCHURA .... R$ 55,42\nVALOR T0TAL R$ 55,42\nEMISSAO: 2026-10-08 12:34:10\nCHAVE DE ACESSO: 53261124278680000178650010000123451000123456\n",
+      "typed_amount": 55.42,
+      "synthetic_cpf": null,
+      "expected": {
+        "amount": 55.42,
+        "expense_date": "2026-10-08",
+        "issuer_cnpj": "24278680000178",
+        "category_id": "cat-office-01",
+        "category_name": "Material de Escritório"
+      }
+    },
+    {
+      "id": "nota_30",
+      "noise_profile": "heavy",
+      "scenario": "divergencia_valor",
+      "ocr_text": "DISTRIBUIDORA MATERIAL ESCRITORIO DF LTDA\nCNP J 28.059.826/OOO1-45\nDOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\nCONSUMIDOR CPF: 505.331.586-80\nITEM 001 GRAMPEADOR METALICO .... RS40.80\nVALOR T0TAL RS40.80\nEMISSA0 09/10/2026 12:34:10\nCHAVE DE ACESSO: 53261128059826000145650010000123451000123456\n",
+      "typed_amount": 65.8,
+      "synthetic_cpf": "505.331.586-80",
+      "expected": {
+        "amount": 40.8,
+        "expense_date": "2026-10-09",
+        "issuer_cnpj": "28059826000145",
+        "category_id": "cat-office-01",
+        "category_name": "Material de Escritório"
+      }
+    }
+  ]
+}
