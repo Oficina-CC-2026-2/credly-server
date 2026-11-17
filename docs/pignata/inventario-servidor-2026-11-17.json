@@ -1,0 +1,1267 @@
+{
+  "revision": "19bed019c7cd62d9c744fb64e69e1b92b4e46eb2",
+  "remote_branches": [
+    "origin/Prototipo_Final 7518dcd7ac7724ea90abdb5cbde492aa0e2d1ff1",
+    "origin/S4-01-03-07-barreto 875062857be0319543490a111653c0b260994228",
+    "origin/S5-01 80af54c38ade30ac26fed45a9eba91079f35768c",
+    "origin/S6-13 53c3a707b7847a102e1e33453a55f4176cf2aed4",
+    "origin/auth 47ca53d505aea4c0675440ea688dba2e287d5786",
+    "origin/feat/S3-01-S3-06-S3-09-S3-12 a1200e7b8cadd3df6e61913f6bab6be13d1f2421",
+    "origin/feat/S3-02-invites cd8a08e716f713aa16d47b5f1abeddac4ad73e45",
+    "origin/feat/S3-03-S3-15 58226785c445554a22792617ba52d51a11cff312",
+    "origin/feat/S3-04-users a836c3cf5bd6b65a457208581314bd23199ca6d5",
+    "origin/feat/S3-11-policy-engine b2570e9d6ce0047c07c9a63608074798c2d4e563",
+    "origin/feat/S4-02-abrir-e-consultar-viagens 8c25a213d32c94dfa4342cfa5e962ee934748e2a",
+    "origin/feat/S4-04-expenses bfdc21615ebaa9f09731bafd19af3402cb24580d",
+    "origin/feat/S4-05-editar-excluir-despesa 3a5c09389c34b3796f7ec7f74c6334f1466646da",
+    "origin/feat/S4-07 3a765e11b62af40db111576f514cca3927a3927c",
+    "origin/feat/S4-09-swagger bbd4b51e4f8defcb3acf4d671d31741154549a24",
+    "origin/feat/S4-14-S4-17-offline-sync 7d5782d713c1d2ca206a23df3f9c38fce2379bf3",
+    "origin/feat/S5-02-S6-04 d7c8ee06e3da32c4f851344b8c69d8509f91de45",
+    "origin/feat/S5-03-ocr-persistence 08007d03ca9e6d32ddd69cd6447aa06f1b27dd71",
+    "origin/feat/S5-04-correcao-manual-ocr 4f9520df924fb5d57a65ca70505fa0ab9d77b595",
+    "origin/feat/S5-11-leitura-qrcode-nfce 4088e713b96104fb214bd2a4ade563b3f6ef025f",
+    "origin/feat/S5-13-base-30-notas 917ff42ba368e2d786290023dff485165e353873",
+    "origin/feat/S6-01-seguranca-api b08fd9ef9b4a6924c3ad0ec8131b4a171e6d5ec0",
+    "origin/feat/S6-02-isolamento-endpoints 3be6cae3faa5490cd3fa42be1819cc7156107e27",
+    "origin/feat/S6-03-mapa-dados-lgpd 42d4656de3b388f36cba8cd6fee444a3b23af1ed",
+    "origin/feat/S6-05-dados-demonstracao a2af60272a1cfa579faaf6a2591836f848a9ca04",
+    "origin/feat/onda2-s5-06-s6-16 ea451d7a40a21d90b6f1373ad81c2789ffd06f2b",
+    "origin/feat/s5-02-s6-04-integracao 8c26842068272ee02f56fcb4a0c562a22c3dd484",
+    "origin/feat/s5-07-envio-aprovacao 39897b5b5b4e8d9a5fd1df890aa3a7ab9549898f",
+    "origin/feat/s5-08-api-aprovacao 84e712f3016700a98e4cc8a2cef2fecf1f628f93",
+    "origin/feat/s6-07-homolog 6ecd53123a3cc6116e062e325733e35795a6b2d3",
+    "origin/main 59574af43cfe8824d1369f407a1a7758c731266a",
+    "origin/merge 57f369033af36bce910e0f6085cb92ff9c2c143c",
+    "origin/merge-Sprint-3 c19cf650a394e6493f9c551091ac40b02ac42bcf",
+    "origin/merge-Sprint-4 b22d897a4c15cf178eea1543a1a6e47317e74d78",
+    "origin/multi-tenants 6e82199eab270b744f03577708766b97c5d37f22"
+  ],
+  "commits": [
+    "917ff42ba368e2d786290023dff485165e353873 2026-11-17T10:02:50-03:00 feat/S5-13",
+    "b22d897a4c15cf178eea1543a1a6e47317e74d78 2026-11-17T09:41:42-03:00 Merge pull request #22 from Oficina-CC-2026-2/feat/S6-03-mapa-dados-lgpd",
+    "f54be4c049c2243c957fa350f2aba6d26c19ee71 2026-11-17T09:41:38-03:00 Merge pull request #14 from Oficina-CC-2026-2/feat/S6-01-seguranca-api",
+    "467ca937b1985b6b499a39c6a9652b3cecb99653 2026-11-14T14:48:47-03:00 feat/ S5-13-benchmark-ocr: correcao pasta errada",
+    "d29b46257c22864b1a1f7cd4db3362204e99c905 2026-11-14T14:30:16-03:00 Merge branch 'feat/S5-02-S6-04' of https://github.com/Oficina-CC-2026-2/credly-server into feat/S5-02-S6-04",
+    "6398ff451beb83f3804e2edd0ec4ff873299938e 2026-11-14T14:30:09-03:00 S5-13-benchmark-ocr",
+    "3be6cae3faa5490cd3fa42be1819cc7156107e27 2026-11-13T15:49:49-03:00 test(security): cobre isolamento dos endpoints OCR aprovação e dashboard",
+    "ea451d7a40a21d90b6f1373ad81c2789ffd06f2b 2026-11-13T15:37:51-03:00 feat(onda2): revalida OCR e publica métricas do Super Admin",
+    "7518dcd7ac7724ea90abdb5cbde492aa0e2d1ff1 2026-11-12T10:09:03-03:00 docs: add sprint 5 and 6 features, architecture and execution guide to README",
+    "86029eb7e505f8d257e98fd1fd33c799bd43686f 2026-11-12T09:43:55-03:00 fix:",
+    "63ce567cdb60ed89ee74c5841d6f7418a673a697 2026-11-12T09:28:06-03:00 chore:",
+    "152232cbc6dea1e87019dd031d04208e5125a58f 2026-11-12T09:26:38-03:00 Merge",
+    "2d2c57c438d0a32464cf58d4ee9d9abaf4ab3922 2026-11-12T09:16:46-03:00 Merge",
+    "083684e7800c75dd5812cf667b52e63a753a11d1 2026-11-12T09:12:43-03:00 Merge",
+    "da9a0e81ec7adc85c4d4be8d635d77798d3b068d 2026-11-12T09:09:48-03:00 Merge",
+    "713cd7ffdf0f9b49cc553c1bee68f3ca665779d0 2026-11-12T09:09:15-03:00 Merge",
+    "77ac377a3f9caf8cd21bbd42644ea1055fff6412 2026-11-12T09:07:54-03:00 Merge",
+    "b06692344c98b84c06e34281191c873de4a1ab54 2026-11-12T09:03:59-03:00 Merge",
+    "5055af96d27b59d0729d2c3b6ee0b26c8d274d4e 2026-11-12T09:00:24-03:00 Merge",
+    "314136e38fb5ef6d57406469d3c8de037aaac59a 2026-11-12T08:59:40-03:00 Merge",
+    "9306a0f330baa012a03cc604c7eb0dd799ff0220 2026-11-12T08:57:05-03:00 Merge",
+    "53c3a707b7847a102e1e33453a55f4176cf2aed4 2026-11-12T08:43:54-03:00 fix: correção modulo preditivo com Celery Beat e dashboard do gestor (S6-13, S6-06, S6-05)",
+    "17bd3a49c66d8f9b17ea58ede301e779ba8b3709 2026-11-12T07:41:29-03:00 feat(analytics): implementar modulo preditivo com Celery Beat e dashboard do gestor (S6-13, S6-06, S6-05) - S6-13 (Modulo Preditivo):   * Calculo de previsao de gastos por categoria utilizando Media Movel Ponderada (pesos lineares 1..N).   * Task periodica do Celery Beat (calculate_category_forecasts) para calculo e atualizacao diaria.   * Tabela category_spend_forecast e migration Alembic (o6e41f85a2b9) para persistencia no Postgres.   * Endpoint POST /analytics/forecasts/recalculate para recalculo sob demanda. - S6-06 (Dashboard do Gestor):   * Adicao de campos de rastreamento de aprovacao na entidade Trip (approval_status, closed_at, approved_at).   * Endpoint GET /analytics/dashboard retornando gastos por mes, categoria, viagens pendentes e tempo medio de aprovacao.   * Isolamento estrito de dados por tenant via token JWT (somente roles admin e financeiro). - S6-05 (Dados de Demonstracao):   * Script seed_demo.py e seed.py gerando 2 tenants ficticios com 6 meses de historico de viagens e despesas.   * Execucao idempotente e sem dados pessoais reais (LGPD compliant). - Testes:   * Suite completa com 24 testes automatizados cobrindo predicao, idempotencia de seed, isolamento e tarefas Celery.",
+    "42d4656de3b388f36cba8cd6fee444a3b23af1ed 2026-11-11T18:11:47-03:00 docs(S6-03): mapa de dados LGPD e remove token do convite dos logs",
+    "6ecd53123a3cc6116e062e325733e35795a6b2d3 2026-11-11T09:32:19-03:00 docs(homolog): corrige exemplo de deep-link do painel",
+    "7a0b4f0d366f24e7d4d61321f2d5c8330ffd3c3b 2026-11-11T09:28:57-03:00 docs(homolog): documenta arquitetura, deploy, variáveis, reset e checklist (S6-07)",
+    "415f506f7ba9e3552aac7661461dcb5d3800f4bd 2026-11-11T09:26:56-03:00 ci(homolog): publica imagens da API e do MinIO no GHCR e faz deploy via SSH (S6-07)",
+    "aa47118f62291683810d0d8639daf718e7485d4d 2026-11-11T09:26:56-03:00 chore(homolog): fixa o nome do projeto Compose para volumes previsíveis",
+    "4d751d23d45396617c3a80c5ec4d5890c4d5ddc4 2026-11-11T09:25:23-03:00 feat(homolog): adiciona Compose de homologação com Caddy, TLS e serviços internos (S6-07)",
+    "a9c220fa2098aae49d131795e799dbbb8edca20c 2026-11-11T09:14:47-03:00 docs(env): completa .env.example com as variáveis lidas pela API (S6-07)",
+    "ee826271b4ca8d599187a6464b55d24ec832feea 2026-11-11T09:14:22-03:00 feat(health): adiciona /health/ready checando Postgres, MongoDB, Redis e S3 (S6-07)",
+    "b86d38bade918f9b2a3a93b16f59f7dc3d6f0c8a 2026-11-11T09:14:22-03:00 feat(seed): lê a senha dos usuários de CREDLY_SEED_PASSWORD (S6-07)",
+    "4088e713b96104fb214bd2a4ade563b3f6ef025f 2026-11-10T20:50:55-03:00 feat(nfce): lê o QR code da NFC-e na SEFAZ antes do OCR (S5-11)",
+    "4f9520df924fb5d57a65ca70505fa0ab9d77b595 2026-11-10T17:30:22-03:00 feat(ocr): corrige manualmente despesas em revisão na S5-04",
+    "e414fd4546dd875f240871beada3ea27ea50b33d 2026-11-10T17:24:12-03:00 Merge pull request #11 from Oficina-CC-2026-2/feat/S5-03-ocr-persistence",
+    "8fec4cc7688fa0d6b8569d13fb555f94fdbc357f 2026-11-10T17:24:07-03:00 Merge pull request #17 from Oficina-CC-2026-2/feat/S5-02-S6-04",
+    "d7c8ee06e3da32c4f851344b8c69d8509f91de45 2026-11-10T17:15:43-03:00 fix(ocr): valida resposta do LLM sem dependência externa",
+    "f7c0d73cf0f44ffabd92b1f556d0246929f88cf3 2026-11-10T16:26:30-03:00 feat(ocr): move S5-02 e S6-04 para app/ e tests/ na raiz",
+    "094bb88d498654eaffbd2ac58ed1c5017835ce68 2026-11-10T16:20:19-03:00 Merge remote-tracking branch 'origin/merge-Sprint-4' into feat/S5-02-S6-04",
+    "a2af60272a1cfa579faaf6a2591836f848a9ca04 2026-11-10T15:41:30-03:00 feat(S6-05): seed de demonstração com 2 tenants e 6 meses de viagens",
+    "7048c1bcf29e103188b0af3a38abc629fbc613f6 2026-11-10T15:20:43-03:00 feat(ocr): extracao estruturada com LLM e mascaramento LGPD (S5-02, S6-04)",
+    "80af54c38ade30ac26fed45a9eba91079f35768c 2026-11-10T15:00:33-03:00 feat: S5-01 · Worker Celery roda o OCR com Tesseract",
+    "b08fd9ef9b4a6924c3ad0ec8131b4a171e6d5ec0 2026-11-10T14:20:18-03:00 feat(S6-01): proxy headers no uvicorn, verificação de conteúdo da nota e relatório de revisão",
+    "84e712f3016700a98e4cc8a2cef2fecf1f628f93 2026-11-10T14:01:42-03:00 feat(aprovacao): adiciona decisões de viagens e despesas",
+    "39897b5b5b4e8d9a5fd1df890aa3a7ab9549898f 2026-11-10T11:27:36-03:00 feat(viagens): envia viagem encerrada para aprovação",
+    "08007d03ca9e6d32ddd69cd6447aa06f1b27dd71 2026-11-10T11:24:52-03:00 feat(ocr): persiste resultados e publica consulta da S5-03",
+    "1acac0eda0f105cee812cfbf650522556d6a680e 2026-11-10T11:14:20-03:00 feat(S6-01): adiciona middleware de headers de segurança",
+    "590db92135e3a0c1a3962ae080600cbc8cc353b8 2026-11-10T10:58:59-03:00 build(deps): remove slowapi, projeto já tem LoginRateLimiter",
+    "829afa643e13a7818235519ad30fca34f502bef3 2026-11-10T10:53:39-03:00 build(deps): adiciona slowapi, redis e filetype (S6-01)",
+    "8c26842068272ee02f56fcb4a0c562a22c3dd484 2026-10-20T11:41:45-03:00 merge: integra S4-01, S4-03, S4-14 e S4-17",
+    "3a5c09389c34b3796f7ec7f74c6334f1466646da 2026-10-20T08:21:17-03:00 fix: S4-05 · Exclusão remove a nota do storage e só o dono altera despesa",
+    "5cea05352d9fc137b4ad1e8f3f081924797fae6f 2026-10-20T01:50:04-03:00 feat(sprint-4): implementa fluxo completo de viagens e despesas no backend - Rotas de abertura, listagem, despesas e encerramento de viagens - Validação em tempo real com o motor de políticas de reembolso - Notificação com resumo consolidado para o administrador - Migrações do banco de dados e carga de dados de teste (seed)",
+    "7d5782d713c1d2ca206a23df3f9c38fce2379bf3 2026-10-19T23:34:17-03:00 S4-17-Registro offline com sincronização",
+    "292c2be1f65878005e9eec0c5982760358d969a5 2026-10-19T22:07:13-03:00 feat: implementa idempotência para despesas offline",
+    "bbd4b51e4f8defcb3acf4d671d31741154549a24 2026-10-19T16:46:31-03:00 fix: S4-09 · Contrato compatível com o app mobile",
+    "e45faf1ffece247af7aec90f3136f26cc9832652 2026-10-19T10:55:08-03:00 feat: S4-09 · Contrato Swagger de viagens e despesas",
+    "3a765e11b62af40db111576f514cca3927a3927c 2026-10-15T15:54:41-03:00 feat(S4-07): Notificar o Admin no encerramento",
+    "bfdc21615ebaa9f09731bafd19af3402cb24580d 2026-10-15T15:50:18-03:00 feat(S4-04): registrar despesa com avaliação de política",
+    "8c25a213d32c94dfa4342cfa5e962ee934748e2a 2026-10-15T15:40:38-03:00 feat(S4-02): abrir e consultar viagens",
+    "875062857be0319543490a111653c0b260994228 2026-10-15T12:15:16-03:00 fix: reforça integridade e segurança da Sprint 4",
+    "05eb5568bbad3ddf140d9f5542fc721b2287c6ca 2026-10-14T22:17:55-03:00 feat: implementa URLs pré-assinadas da S4-03",
+    "89f775225baf53deb7cb028118edba02b28eef33 2026-10-14T22:07:01-03:00 feat: implementa modelo S4-01 de viagens e despesas",
+    "c19cf650a394e6493f9c551091ac40b02ac42bcf 2026-10-05T17:11:19-03:00 fix: completa S3-03 e S3-04",
+    "a1200e7b8cadd3df6e61913f6bab6be13d1f2421 2026-10-05T17:03:04-03:00 fix: cria política padrão no cadastro do tenant",
+    "2a59f94093d2782c6c3c19901c8c1be6c490750d 2026-10-05T16:58:39-03:00 feat: implementa S3-01 S3-06 S3-09 e S3-12",
+    "58226785c445554a22792617ba52d51a11cff312 2026-10-05T15:16:33-03:00 fix: S3-03 · Validação e testes de GET/PATCH /tenants/me",
+    "1007ec4027050313fdf4f22e214edf5a14922817 2026-10-05T15:16:33-03:00 fix: S3-15 · Simulador de política reutiliza o serviço de avaliação",
+    "57f369033af36bce910e0f6085cb92ff9c2c143c 2026-10-05T14:58:46-03:00 fix: Implementação do backend com o frontend",
+    "01bcb6d7c83fd03c416c32d37fd852082206dfca 2026-10-05T12:02:59-03:00 fix: Correções das tarefas 5, 14 e 16",
+    "e05cac71c8e83b4021d9d863e8f986e163d85a58 2026-10-02T15:14:41-03:00 feat: S3-16 · Auditoria de alterações de política",
+    "135b3f8fa701906359af915b43ea068b843c79e2 2026-10-02T14:55:15-03:00 feat: S3-14 · Política padrão no onboarding",
+    "e6d243a5333a977ff9ccdfd07dadade41abb7c66 2026-10-02T14:45:51-03:00 feat: S3-05 · Importação de usuários por CSV",
+    "161429bdbe0afb7caf6f17ab71d045a4f8e882be 2026-09-30T18:04:38-03:00 feat: S3-11 · Regras de comprovante e categorias não reembolsáveis",
+    "ba926705b79035a975ee6577cb4af2775920d64d 2026-09-30T17:43:08-03:00 feat: S3-04 · Admin cadastra usuários do tenant && S3-02 · Ativação do primeiro Admin por convite",
+    "b2570e9d6ce0047c07c9a63608074798c2d4e563 2026-09-30T15:11:24-03:00 feat: adiciona regras de comprovante obrigatorio e categoria nao reembolsavel ao motor de politicas",
+    "a836c3cf5bd6b65a457208581314bd23199ca6d5 2026-09-30T14:48:49-03:00 feat(S3-04): adiciona CRUD de usuarios e reuso de convite com isolamento de tenant",
+    "cd8a08e716f713aa16d47b5f1abeddac4ad73e45 2026-09-30T14:36:30-03:00 feat(S3-02): adiciona estrutura de convites e envio de notificacao",
+    "2ba16fe0bcab34e0bae990af767771e1b1d20c83 2026-09-29T18:03:50-03:00 feat: S3-13 · Versionamento de política",
+    "e29db4db138e3701cf87ba9c5289dab1f614dd91 2026-09-29T16:41:32-03:00 feat: S3-10 · Regras de limite de valor com S9 mockado",
+    "9ffb54aa68f8568e61f53f7375f44dec62d22a70 2026-09-17T10:57:07-03:00 fix: correção pentest + descrição",
+    "90ee730a240b6a80ecceb1730675c107a0fb1f2c 2026-09-17T10:48:00-03:00 fix: correção de pentests",
+    "c038c7ca1013fd942e10912d9d774b4b0635c15f 2026-09-15T10:32:19-03:00 ci: run complete test suite",
+    "2576d1da7254a3e29ae5aa89c169e81234f73a24 2026-09-15T10:32:19-03:00 fix(security): enforce explicit RLS bypass",
+    "32683a93672e39595855f867256b2a1affc23b4c 2026-09-15T10:32:19-03:00 fix(auth): disambiguate multi-tenant login",
+    "0a68e1b743ae1e0fab6a2ee9072a17f9b416c435 2026-09-15T09:59:35-03:00 chore: resolve conflicts with main",
+    "faf17606d0c4536a4fe0dba9d608cbc2beda6c68 2026-09-11T12:24:51-03:00 fix: Ajuste dos testes após o merge (auth & multi-tenants)",
+    "7011c677ed4703cebfb895600b9166e5951fe8f1 2026-09-11T12:10:02-03:00 fix: Readme",
+    "be66650b9d510f6aa2887609887c5b2521afb912 2026-09-11T11:22:24-03:00 feat: S1-10 · Documentar os endpoints de auth no Swagger",
+    "fffded3a9f9c05a9b51018ae6285bd331b821276 2026-09-11T11:08:51-03:00 feat: Merge auth & multi-tenants",
+    "a2e7f96b7e84817404e8f3b91969630c02f009aa 2026-09-11T10:54:58-03:00 feat: Readme.md",
+    "6e82199eab270b744f03577708766b97c5d37f22 2026-09-10T15:55:42-03:00 feat: S1-08 . Testes automatizados de isolamento cross-tenant",
+    "bfbb2b4bfda2d25e336bfb5ac994971df427fb73 2026-09-10T14:33:40-03:00 feat: S1-05 . Middleware de RBAC (papéis de acesso)",
+    "47ca53d505aea4c0675440ea688dba2e287d5786 2026-09-10T14:09:29-03:00 feat: S1-03 · Geração e validação do JWT (tenant_id + role) &  S1-04 · Refresh token e logout",
+    "e4f66781456bade7b4345e15bb89d45eecd78ba0 2026-09-10T14:08:57-03:00 feat: S1-07 . Row Level Security no Postgres e índices po r tenant_id",
+    "c73f12942e2b00da2a258aae22004c2e100874ef 2026-09-10T12:41:30-03:00 feat: S1-06 . Middleware de isolamento por tenant (filtro automáti co)",
+    "69c6168a8f5faaaeb71c9b4f740aeedb00f20aee 2026-09-10T11:26:21-03:00 feat: S1-02 · Hash de senha e endpoint POST /auth/login",
+    "cc4d36296d9d9e5a9c01466949545e36199fe9f3 2026-09-10T10:54:16-03:00 feat: S1-01 . Modelagem e migrations das tabelas tenant e user",
+    "59574af43cfe8824d1369f407a1a7758c731266a 2026-09-08T14:45:29-03:00 docs(readme): document uv workflow",
+    "155d9544460531b6fef4b4fabaca11d285d992c7 2026-09-08T14:45:07-03:00 build(deps): migrate dependency management to uv",
+    "80f108fa9735e8ca7395864ce52ca2b505d28f9c 2026-09-08T10:56:27-03:00 feat(structure): add uv and clean arch",
+    "4f2165858e2dfef299fc1fcefba25ca38c416a28 2026-09-02T19:13:35-03:00 chore: inicia projeto FastAPI com docker e postgres",
+    "85bb9848942d26467f1446ee9c98535f5f148ec4 2026-09-01T10:20:34-03:00 Initial commit"
+  ],
+  "files": [
+    {
+      "path": ".dockerignore",
+      "sha": "f19b0dfec247179cc7338226915afffdd45bed55",
+      "bytes": 77,
+      "text": true,
+      "lines": 9
+    },
+    {
+      "path": ".env.example",
+      "sha": "f5ff7ed2dc4b3776dc98be1b76609045d29fd9a0",
+      "bytes": 1359,
+      "text": true,
+      "lines": 31
+    },
+    {
+      "path": ".github/workflows/security_tests.yml",
+      "sha": "c057b3e4203b1e912faed94de12ed4db6cf18f27",
+      "bytes": 1721,
+      "text": true,
+      "lines": 68
+    },
+    {
+      "path": ".gitignore",
+      "sha": "83972fadc2724842e111d0d3e2829a59ae3d3f45",
+      "bytes": 4628,
+      "text": true,
+      "lines": 218
+    },
+    {
+      "path": ".python-version",
+      "sha": "e4fba2183587225f216eeada4c78dfab6b2e65f5",
+      "bytes": 5,
+      "text": true,
+      "lines": 1
+    },
+    {
+      "path": "Dockerfile",
+      "sha": "b0d57f01a1a4ccd4e13867fdd974bfcd6392a48e",
+      "bytes": 566,
+      "text": true,
+      "lines": 22
+    },
+    {
+      "path": "README.md",
+      "sha": "854f7115e4f917444ae3d709ae02bd901e15df12",
+      "bytes": 25684,
+      "text": true,
+      "lines": 675
+    },
+    {
+      "path": "alembic.ini",
+      "sha": "d3234ca16dc39c956d0686152415f18ba696ea6c",
+      "bytes": 3707,
+      "text": true,
+      "lines": 117
+    },
+    {
+      "path": "alembic/README",
+      "sha": "98e4f9c44effe479ed38c66ba922e7bcc672916f",
+      "bytes": 38,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "alembic/env.py",
+      "sha": "72750a81eda3435809224014a6c4d0de5d286e80",
+      "bytes": 2312,
+      "text": true,
+      "lines": 84
+    },
+    {
+      "path": "alembic/script.py.mako",
+      "sha": "fbc4b07dcef98b20c6f96b642097f35e8433258e",
+      "bytes": 635,
+      "text": true,
+      "lines": 26
+    },
+    {
+      "path": "alembic/versions/01f7c6e35262_s1_01_models_de_tenant_e_user.py",
+      "sha": "8b9ac5650d59201ec8a169b3c7b90fb211238b92",
+      "bytes": 2181,
+      "text": true,
+      "lines": 49
+    },
+    {
+      "path": "alembic/versions/4b930920ae10_enable_rls_and_composite_indexes_for_.py",
+      "sha": "cdf5678f4f5da3df8522048e22dd1aff813f2d94",
+      "bytes": 2296,
+      "text": true,
+      "lines": 59
+    },
+    {
+      "path": "alembic/versions/7a8c9d0e1f23_add_explicit_super_admin_rls_bypass.py",
+      "sha": "f344aecfd134112d7399924e0bc6b2b3fcc6b9dd",
+      "bytes": 1140,
+      "text": true,
+      "lines": 38
+    },
+    {
+      "path": "alembic/versions/8d51ac87f390_mock_s3_09_reimbursement_policy.py",
+      "sha": "d616429e1d2815ca52e4ca3981660d9173efc7fb",
+      "bytes": 4502,
+      "text": true,
+      "lines": 125
+    },
+    {
+      "path": "alembic/versions/91b6f4d2c8aa_enforce_normalized_user_email.py",
+      "sha": "e98a8d1ef5dcfb35babda3f8433986aea5aafe4c",
+      "bytes": 1273,
+      "text": true,
+      "lines": 46
+    },
+    {
+      "path": "alembic/versions/b0f3d7e1a942_repair_user_rls_super_admin_bypass.py",
+      "sha": "ec6c6031a1205008fc76badf1e0c736d73480571",
+      "bytes": 1333,
+      "text": true,
+      "lines": 41
+    },
+    {
+      "path": "alembic/versions/c4e29a71d603_mock_s3_11_s3_12_policy_engine.py",
+      "sha": "796297f3b2b7b4f3e53804b650693205d07ddcd2",
+      "bytes": 969,
+      "text": true,
+      "lines": 33
+    },
+    {
+      "path": "alembic/versions/c992159ff359_initial.py",
+      "sha": "f9b94e6bf80582d49ddbecec73e0195a1cb595d5",
+      "bytes": 2508,
+      "text": true,
+      "lines": 63
+    },
+    {
+      "path": "alembic/versions/d5f30b82e714_mock_expense_and_rule_validation.py",
+      "sha": "ea54c5addf6a05193c9f666c742f21b491965886",
+      "bytes": 3290,
+      "text": true,
+      "lines": 69
+    },
+    {
+      "path": "alembic/versions/e6a41f07c2b9_create_invitations.py",
+      "sha": "0d38cfbd87af320bff4f010bb8a31ff869742b36",
+      "bytes": 2828,
+      "text": true,
+      "lines": 64
+    },
+    {
+      "path": "alembic/versions/f7b52a18d3c0_add_role_to_invitations.py",
+      "sha": "686298845154fd2c9c9a2ac83eecf348ba9af07b",
+      "bytes": 617,
+      "text": true,
+      "lines": 26
+    },
+    {
+      "path": "alembic/versions/g8c63b29e4d1_add_name_to_invitations.py",
+      "sha": "ba18e97b1273605e58cd91bacd7655ea53987a28",
+      "bytes": 428,
+      "text": true,
+      "lines": 20
+    },
+    {
+      "path": "alembic/versions/h9d74c30f5e2_sprint3_tenants_categories_onboarding.py",
+      "sha": "935d49821b1a9dd0ee9129cdbfbc94d1cf3133df",
+      "bytes": 1814,
+      "text": true,
+      "lines": 23
+    },
+    {
+      "path": "alembic/versions/i0e85d41a6f3_grant_expense_category_to_api_user.py",
+      "sha": "43bf8f4a21a00a09538259cdc017933e0544145f",
+      "bytes": 467,
+      "text": true,
+      "lines": 19
+    },
+    {
+      "path": "alembic/versions/j1f96e52b7a4_tenant_updated_at_and_policy_category_fk.py",
+      "sha": "712112d127a7a509861fc8386423a9029a5865f5",
+      "bytes": 1079,
+      "text": true,
+      "lines": 43
+    },
+    {
+      "path": "alembic/versions/k2a07f41c8d5_s4_01_trip_expense_receipt.py",
+      "sha": "c418cf07b75a5d99ddb203abe0b4d057e68e1fcd",
+      "bytes": 5243,
+      "text": true,
+      "lines": 126
+    },
+    {
+      "path": "alembic/versions/l3b18c52d9e6_s4_01_enforce_tenant_relationships.py",
+      "sha": "f6a7121e373b93efd4ae4a8f5872210897e1e3d1",
+      "bytes": 5806,
+      "text": true,
+      "lines": 174
+    },
+    {
+      "path": "alembic/versions/m4c29d63e0f7_s4_17_expense_idempotency.py",
+      "sha": "4f194146876152e49acf7a75f1623bd1c59d75c6",
+      "bytes": 755,
+      "text": true,
+      "lines": 33
+    },
+    {
+      "path": "alembic/versions/n5d41f87b2c6_s5_04_expense_ocr_correction.py",
+      "sha": "e1caf915e77463c3b86e07a14288a28422fa977a",
+      "bytes": 1852,
+      "text": true,
+      "lines": 47
+    },
+    {
+      "path": "app/__init__.py",
+      "sha": "e48cecf45d406529d5a4eaf9457ae0bae2ceb460",
+      "bytes": 29,
+      "text": true,
+      "lines": 1
+    },
+    {
+      "path": "app/application/__init__.py",
+      "sha": "45b72734c9d0a195fed4b472f39f8af09fbdea7e",
+      "bytes": 29,
+      "text": true,
+      "lines": 1
+    },
+    {
+      "path": "app/application/auth.py",
+      "sha": "3766c6551ffdd0caa7613168d691c31e97b3d6a2",
+      "bytes": 2149,
+      "text": true,
+      "lines": 73
+    },
+    {
+      "path": "app/application/invitations.py",
+      "sha": "d3aaa779b3ada636c2e194a26594eda5617c774a",
+      "bytes": 2657,
+      "text": true,
+      "lines": 85
+    },
+    {
+      "path": "app/application/notifications.py",
+      "sha": "baacbbd916bbb34522c92f76433e12d118ab6b59",
+      "bytes": 2311,
+      "text": true,
+      "lines": 57
+    },
+    {
+      "path": "app/application/session.py",
+      "sha": "1f74b36a3f82224b7926903a58aea6acbf113a85",
+      "bytes": 3525,
+      "text": true,
+      "lines": 117
+    },
+    {
+      "path": "app/application/tokens.py",
+      "sha": "9de115dd4e9d4e807142c31d9f8f7f8774eca9ba",
+      "bytes": 1422,
+      "text": true,
+      "lines": 64
+    },
+    {
+      "path": "app/application/use_cases/ocr_extraction.py",
+      "sha": "926d51bb5a0c0e4124cb0fb2a7720b2d3acab9a1",
+      "bytes": 6513,
+      "text": true,
+      "lines": 168
+    },
+    {
+      "path": "app/application/users.py",
+      "sha": "2a6f64c4815b588382d6e285972c2bd1ef0353c2",
+      "bytes": 9052,
+      "text": true,
+      "lines": 270
+    },
+    {
+      "path": "app/core/__init__.py",
+      "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "bytes": 0,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "app/core/middleware/README.md",
+      "sha": "bc70f5907eba247abfa335b3bd3a4dac06ea8dd0",
+      "bytes": 2257,
+      "text": true,
+      "lines": 45
+    },
+    {
+      "path": "app/core/middleware/rbac.py",
+      "sha": "4c4e615a2d33076f1988252be9809ade22e0809b",
+      "bytes": 1519,
+      "text": true,
+      "lines": 39
+    },
+    {
+      "path": "app/core/middleware/security_headers.py",
+      "sha": "6cda499cdec822903bdcf24b8033cde315f2cdf8",
+      "bytes": 1463,
+      "text": true,
+      "lines": 33
+    },
+    {
+      "path": "app/core/middleware/tenant_context.py",
+      "sha": "073fc0e48799ad289ff1952543777d3698b967f5",
+      "bytes": 1724,
+      "text": true,
+      "lines": 39
+    },
+    {
+      "path": "app/core/object_storage.py",
+      "sha": "780fb1b9905ae8385952f66ae46a7a6b3313e1ca",
+      "bytes": 7442,
+      "text": true,
+      "lines": 192
+    },
+    {
+      "path": "app/core/security.py",
+      "sha": "e8be1bf0b432dc99927b47e2ea4617423a249978",
+      "bytes": 1774,
+      "text": true,
+      "lines": 45
+    },
+    {
+      "path": "app/db/mongo/__init__.py",
+      "sha": "b385f9b48b0b5f1230d553abbfa3b96785a639dc",
+      "bytes": 387,
+      "text": true,
+      "lines": 14
+    },
+    {
+      "path": "app/db/mongo/collections.py",
+      "sha": "5277e0f90871fa405329f8748e8ca7422c36ceac",
+      "bytes": 9673,
+      "text": true,
+      "lines": 283
+    },
+    {
+      "path": "app/db/policy_repository.py",
+      "sha": "f8cd2798bd52af2f8d4d4daa0e65fa9aefaa20a7",
+      "bytes": 13070,
+      "text": true,
+      "lines": 339
+    },
+    {
+      "path": "app/db/postgres/models.py",
+      "sha": "8fc260455d5ecf7cffbbab1766dbbe5c9c1f20d1",
+      "bytes": 18534,
+      "text": true,
+      "lines": 487
+    },
+    {
+      "path": "app/db/repository.py",
+      "sha": "f17407b31a24a950d7c6f242f01b7009f03f3893",
+      "bytes": 5653,
+      "text": true,
+      "lines": 148
+    },
+    {
+      "path": "app/db/seed.py",
+      "sha": "582cec73190e9921b2215737d4898e86c2058540",
+      "bytes": 5594,
+      "text": true,
+      "lines": 177
+    },
+    {
+      "path": "app/db/session.py",
+      "sha": "34400e36b6c1d3e0cc07cb76fe41667d9b5c94df",
+      "bytes": 3214,
+      "text": true,
+      "lines": 81
+    },
+    {
+      "path": "app/domain/__init__.py",
+      "sha": "22a18fd34e70b77b2a4bbdf90b2d7c59bcdcab10",
+      "bytes": 179,
+      "text": true,
+      "lines": 5
+    },
+    {
+      "path": "app/domain/auth.py",
+      "sha": "cce0d2072f8c6ce0b5444ea3ea0a0a82d2a0822e",
+      "bytes": 406,
+      "text": true,
+      "lines": 19
+    },
+    {
+      "path": "app/domain/cnpj.py",
+      "sha": "860f505b8696e96a4818260d17c74484c89fb0bf",
+      "bytes": 683,
+      "text": true,
+      "lines": 20
+    },
+    {
+      "path": "app/domain/entities/ocr_validation.py",
+      "sha": "73e5df687f8e15a8a233a07c23b6d92d71e373a7",
+      "bytes": 6938,
+      "text": true,
+      "lines": 206
+    },
+    {
+      "path": "app/domain/privacy.py",
+      "sha": "58fc8c6dab8f186293325c8e311cbf086874d655",
+      "bytes": 2112,
+      "text": true,
+      "lines": 70
+    },
+    {
+      "path": "app/infrastructure/__init__.py",
+      "sha": "fcc56e5aeed97b721b6225f05299172cc59b5034",
+      "bytes": 69,
+      "text": true,
+      "lines": 1
+    },
+    {
+      "path": "app/infrastructure/auth.py",
+      "sha": "998cd74ceef45280aabe73753872be35c5c23437",
+      "bytes": 1888,
+      "text": true,
+      "lines": 43
+    },
+    {
+      "path": "app/infrastructure/invitations.py",
+      "sha": "ea3fe85b1f0f6963f2884cd053268fbd580c4891",
+      "bytes": 4930,
+      "text": true,
+      "lines": 109
+    },
+    {
+      "path": "app/infrastructure/models.py",
+      "sha": "42950b3271b1b35ce9988b52d3c7f91c4086d0af",
+      "bytes": 593,
+      "text": true,
+      "lines": 34
+    },
+    {
+      "path": "app/infrastructure/rate_limit.py",
+      "sha": "430f78a10473d4d3fd2f9216b686faa76489aaf8",
+      "bytes": 1327,
+      "text": true,
+      "lines": 39
+    },
+    {
+      "path": "app/infrastructure/security.py",
+      "sha": "32d33eca28e67f23a4a45741d1d506c57756b22e",
+      "bytes": 627,
+      "text": true,
+      "lines": 22
+    },
+    {
+      "path": "app/infrastructure/services/lgpd_logging.py",
+      "sha": "c17dd71c0e371f15153a58888e11fac96474629a",
+      "bytes": 1826,
+      "text": true,
+      "lines": 45
+    },
+    {
+      "path": "app/infrastructure/services/llm_provider.py",
+      "sha": "d54771552ea40a9b5bf8369b3daf76b9a8cb53e8",
+      "bytes": 2225,
+      "text": true,
+      "lines": 59
+    },
+    {
+      "path": "app/infrastructure/session.py",
+      "sha": "e4b27ffc97f34bd438810c8094c6b006bb4e4634",
+      "bytes": 2753,
+      "text": true,
+      "lines": 87
+    },
+    {
+      "path": "app/infrastructure/settings.py",
+      "sha": "9a75beecb5c03b9ba79c9abfb1bc839577f35197",
+      "bytes": 3484,
+      "text": true,
+      "lines": 80
+    },
+    {
+      "path": "app/infrastructure/tokens.py",
+      "sha": "a38fb3990a8744c1214f95fd487c4ea76bf314ff",
+      "bytes": 5591,
+      "text": true,
+      "lines": 118
+    },
+    {
+      "path": "app/infrastructure/users.py",
+      "sha": "058995aed67dd38067eb5f07fd4a5107926a7776",
+      "bytes": 1827,
+      "text": true,
+      "lines": 52
+    },
+    {
+      "path": "app/main.py",
+      "sha": "de7a9c4c06ce0626286cd7f22dba5b1afb68d8ae",
+      "bytes": 7124,
+      "text": true,
+      "lines": 153
+    },
+    {
+      "path": "app/modules/__init__.py",
+      "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "bytes": 0,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "app/modules/auth/__init__.py",
+      "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "bytes": 0,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "app/modules/auth/models.py",
+      "sha": "9ca973c8d905f6b36a83a7cd490cfa7583206a58",
+      "bytes": 180,
+      "text": true,
+      "lines": 4
+    },
+    {
+      "path": "app/modules/auth/rate_limit.py",
+      "sha": "a41d365c2eeb09b911eaeb81ab275c2aa9267a19",
+      "bytes": 152,
+      "text": true,
+      "lines": 4
+    },
+    {
+      "path": "app/modules/auth/routes.py",
+      "sha": "5cec4356c897b5c803f9c2195af98f28208a0190",
+      "bytes": 214,
+      "text": true,
+      "lines": 4
+    },
+    {
+      "path": "app/modules/expenses/__init__.py",
+      "sha": "d612ec4911084d9c17384a3e235fb2db8fc5bba3",
+      "bytes": 59,
+      "text": true,
+      "lines": 1
+    },
+    {
+      "path": "app/modules/expenses/ocr.py",
+      "sha": "f9dd1944097126120b82635ae7bb16c25f54e804",
+      "bytes": 7577,
+      "text": true,
+      "lines": 186
+    },
+    {
+      "path": "app/modules/expenses/service.py",
+      "sha": "358a4ca4892e2a3dbf9fc816779602dd76b24ff9",
+      "bytes": 4691,
+      "text": true,
+      "lines": 132
+    },
+    {
+      "path": "app/modules/policies/__init__.py",
+      "sha": "7e41d22c17f3d9c856be8c2f20e9f6d53844a0cc",
+      "bytes": 412,
+      "text": true,
+      "lines": 16
+    },
+    {
+      "path": "app/modules/policies/default_policy.py",
+      "sha": "9bbcb1dccc15cc459284b2b29eb6a67f09412372",
+      "bytes": 3838,
+      "text": true,
+      "lines": 117
+    },
+    {
+      "path": "app/modules/policies/engine.py",
+      "sha": "c35b4037b9a4a1088324cdb352118669773614b0",
+      "bytes": 3953,
+      "text": true,
+      "lines": 118
+    },
+    {
+      "path": "app/modules/policies/service.py",
+      "sha": "e36061f29af24a06b0f2a284dbfb52491d7b5b22",
+      "bytes": 9139,
+      "text": true,
+      "lines": 261
+    },
+    {
+      "path": "app/presentation/__init__.py",
+      "sha": "380906fae399a7d229a517cf79fefeac5fffb4d7",
+      "bytes": 24,
+      "text": true,
+      "lines": 1
+    },
+    {
+      "path": "app/presentation/http/__init__.py",
+      "sha": "aede5efb2610c71e1ad1b8dac29202f424554c7b",
+      "bytes": 28,
+      "text": true,
+      "lines": 1
+    },
+    {
+      "path": "app/presentation/http/auth.py",
+      "sha": "ad70ab64c6a0db80a7d863a68c4e3a49caa6a180",
+      "bytes": 6740,
+      "text": true,
+      "lines": 197
+    },
+    {
+      "path": "app/presentation/http/dependencies.py",
+      "sha": "bc36397a027d9fb9e6ea4f3be3e79d9f2166b4bf",
+      "bytes": 1799,
+      "text": true,
+      "lines": 41
+    },
+    {
+      "path": "app/presentation/http/expenses.py",
+      "sha": "8c3759ad64a7fc424aa6ef01199b586ae1942bfb",
+      "bytes": 4291,
+      "text": true,
+      "lines": 132
+    },
+    {
+      "path": "app/presentation/http/invites.py",
+      "sha": "25749b32e20c307843e18ca0082d84664ec98a18",
+      "bytes": 5527,
+      "text": true,
+      "lines": 134
+    },
+    {
+      "path": "app/presentation/http/policies.py",
+      "sha": "fa8df425bf04906ea5debdf75420a0273bf0c8f0",
+      "bytes": 7600,
+      "text": true,
+      "lines": 224
+    },
+    {
+      "path": "app/presentation/http/policy_schemas.py",
+      "sha": "af916501616e5687a35ad1c84f28f7fd765df4ad",
+      "bytes": 3149,
+      "text": true,
+      "lines": 115
+    },
+    {
+      "path": "app/presentation/http/routes.py",
+      "sha": "f567846180998d392899510175cfc430da59ffa3",
+      "bytes": 486,
+      "text": true,
+      "lines": 17
+    },
+    {
+      "path": "app/presentation/http/schemas.py",
+      "sha": "f2bced766ced32ad30883f584a0628c5bbcd7a32",
+      "bytes": 82,
+      "text": true,
+      "lines": 5
+    },
+    {
+      "path": "app/presentation/http/sprint3.py",
+      "sha": "d1b897d2a0e1ea5aff8a91aff7a31241fe821df0",
+      "bytes": 12770,
+      "text": true,
+      "lines": 265
+    },
+    {
+      "path": "app/presentation/http/test_s1_05_router.py",
+      "sha": "a7a578bd37e797159662fd2e09e44c39a2c6cfbc",
+      "bytes": 909,
+      "text": true,
+      "lines": 22
+    },
+    {
+      "path": "app/presentation/http/test_s1_06_router.py",
+      "sha": "c6118a24fabe3bcc578ffa3377caecbe8227f015",
+      "bytes": 3563,
+      "text": true,
+      "lines": 100
+    },
+    {
+      "path": "app/presentation/http/trip_schemas.py",
+      "sha": "c995f63de4707cd8ec3895baab6b8c972daf9064",
+      "bytes": 15891,
+      "text": true,
+      "lines": 460
+    },
+    {
+      "path": "app/presentation/http/trips.py",
+      "sha": "d7a3695dedba6b8815f0966bab9d5d3e47988ecb",
+      "bytes": 26240,
+      "text": true,
+      "lines": 766
+    },
+    {
+      "path": "app/presentation/http/uploads.py",
+      "sha": "040ea76ee6559c103dd05a6512bf91767f025970",
+      "bytes": 5202,
+      "text": true,
+      "lines": 145
+    },
+    {
+      "path": "app/presentation/http/users.py",
+      "sha": "e11c7db57f698a662ac2f1c29aed47f2bb466ce5",
+      "bytes": 7430,
+      "text": true,
+      "lines": 206
+    },
+    {
+      "path": "auditoria.json",
+      "sha": "0093897f3d3e2720b877534f32eaedf21d6294b4",
+      "bytes": 465,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "cabecalho-invalido.csv",
+      "sha": "1aaba37c8e3b9f52a82e8ab4573c1a5d4a8f6644",
+      "bytes": 32,
+      "text": true,
+      "lines": 2
+    },
+    {
+      "path": "colaboradores.csv",
+      "sha": "62cc8c37ad91b687a934d8d090aa7542d144ea51",
+      "bytes": 227,
+      "text": true,
+      "lines": 6
+    },
+    {
+      "path": "docker-compose.yml",
+      "sha": "3367597cd2a2509fc3512faa2c47aa08795379ca",
+      "bytes": 4426,
+      "text": true,
+      "lines": 131
+    },
+    {
+      "path": "docker/minio/Dockerfile",
+      "sha": "61d101f9d030dc446032bdb1bb8d4097577345f9",
+      "bytes": 838,
+      "text": true,
+      "lines": 30
+    },
+    {
+      "path": "docs/Apresentacao_Sprint_3_Regras_de_Negocio_e_Funcionalidades.docx",
+      "sha": "7b513675a1d2350910834b331c03492b9de9b7c6",
+      "bytes": 49315,
+      "text": false,
+      "lines": null
+    },
+    {
+      "path": "docs/Guia_de_Execucao_e_Funcionalidades_Credly.docx",
+      "sha": "cfd7dd36e94c54b3e77b049a01f8c0e840d323e3",
+      "bytes": 51532,
+      "text": false,
+      "lines": null
+    },
+    {
+      "path": "docs/adr/001-multi-tenancy.md",
+      "sha": "13239ba289a83cd8c030db7386500342750a7eb6",
+      "bytes": 4143,
+      "text": true,
+      "lines": 41
+    },
+    {
+      "path": "docs/apresentacao-implementacao-por-branch.md",
+      "sha": "72c081c9b8d8e64da26d19a66dd9de42749e723e",
+      "bytes": 11972,
+      "text": true,
+      "lines": 296
+    },
+    {
+      "path": "docs/contrato-s4-viagens-despesas.md",
+      "sha": "8647c08f6ad8b0a5fd1d250bfa3caeaaed247b25",
+      "bytes": 10909,
+      "text": true,
+      "lines": 314
+    },
+    {
+      "path": "docs/lgpd/S6-03-mapa-de-dados.md",
+      "sha": "cb2e6d4781f436d49e201d1281113bbb5af4fa66",
+      "bytes": 5989,
+      "text": true,
+      "lines": 57
+    },
+    {
+      "path": "docs/relatorio-correcoes-pentest.md",
+      "sha": "afaf98a7e75cdfffa4edf6ec41d08dba5560bde9",
+      "bytes": 10540,
+      "text": true,
+      "lines": 211
+    },
+    {
+      "path": "docs/s5-03-ocr-persistence.md",
+      "sha": "544ce45ef28eb65f41a7d6e18b51715db9ff9447",
+      "bytes": 8044,
+      "text": true,
+      "lines": 87
+    },
+    {
+      "path": "docs/s5-04-correcao-manual-ocr.md",
+      "sha": "f958dee12c060ec5d7cb475d459cf8f7a0524bb5",
+      "bytes": 4483,
+      "text": true,
+      "lines": 54
+    },
+    {
+      "path": "docs/security/S6-01-revisao-seguranca.md",
+      "sha": "dc1285cf832ad27c794c1048381d1344d8505141",
+      "bytes": 2782,
+      "text": true,
+      "lines": 33
+    },
+    {
+      "path": "nova-politica.json",
+      "sha": "f081ef20c5023247b19d5e78832afb7fc2ebf977",
+      "bytes": 189,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "politicas.json",
+      "sha": "4fa6059c8d5df9ca051f92ac740b6e1a4c53e225",
+      "bytes": 190,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "pyproject.toml",
+      "sha": "5b534f398b0d04fcb2fe95028e4400d05699f9b6",
+      "bytes": 1071,
+      "text": true,
+      "lines": 43
+    },
+    {
+      "path": "regras.json",
+      "sha": "68bce96fd4897f9e4e8947be692386ed8be71997",
+      "bytes": 1698,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "relatorio-importacao.json",
+      "sha": "249b3caad97a371839728dea31d31eec68a08359",
+      "bytes": 772,
+      "text": true,
+      "lines": 0
+    },
+    {
+      "path": "seed.py",
+      "sha": "5d3d3d17605b0457c5f368bc8712e6f4d9e7758e",
+      "bytes": 161,
+      "text": true,
+      "lines": 8
+    },
+    {
+      "path": "teste_manual_s3_16.sh",
+      "sha": "b292828b2ab1a5e97a0a50f2bcd16a1711f46ede",
+      "bytes": 1413,
+      "text": true,
+      "lines": 33
+    },
+    {
+      "path": "teste_manual_sprint3.sh",
+      "sha": "b09da787daa1a4e6f991bcaadac592524c056007",
+      "bytes": 5261,
+      "text": true,
+      "lines": 90
+    },
+    {
+      "path": "teste_s3_11.py",
+      "sha": "a219cd01c724c5f1e80cc66524ea74998869f731",
+      "bytes": 772,
+      "text": true,
+      "lines": 37
+    },
+    {
+      "path": "tests/security/test_invitation_log.py",
+      "sha": "a644780a0036a744f390e193316edb0703d7e830",
+      "bytes": 983,
+      "text": true,
+      "lines": 29
+    },
+    {
+      "path": "tests/security/test_receipt_content.py",
+      "sha": "7285795c4a30df734b7bf6c6523564f08d657131",
+      "bytes": 2174,
+      "text": true,
+      "lines": 68
+    },
+    {
+      "path": "tests/security/test_security_headers.py",
+      "sha": "5715898e1d7cd5919d66ff5a92db2e04ab520c85",
+      "bytes": 1572,
+      "text": true,
+      "lines": 42
+    },
+    {
+      "path": "tests/security/test_tenant_isolation.py",
+      "sha": "c10c07658af6fbc46cf13c63030d8f73bc284725",
+      "bytes": 11491,
+      "text": true,
+      "lines": 221
+    },
+    {
+      "path": "tests/test_architecture.py",
+      "sha": "dde9bcfdf746554dd68055a5e1b6461c500231d9",
+      "bytes": 1123,
+      "text": true,
+      "lines": 23
+    },
+    {
+      "path": "tests/test_auth_openapi.py",
+      "sha": "90b6342de3eadcdc070510560d2c96a41d78ce06",
+      "bytes": 1835,
+      "text": true,
+      "lines": 57
+    },
+    {
+      "path": "tests/test_lgpd_sanitizer.py",
+      "sha": "a812a3d94a7086bff8118b382da6a86fa8b70455",
+      "bytes": 1543,
+      "text": true,
+      "lines": 44
+    },
+    {
+      "path": "tests/test_ocr_extraction.py",
+      "sha": "7f50a4967f2efd4419f962a4de474427f10f8774",
+      "bytes": 3512,
+      "text": true,
+      "lines": 107
+    },
+    {
+      "path": "tests/test_pentest_regressions.py",
+      "sha": "24d75b19528059416a7314e7e702ece21ec49cbe",
+      "bytes": 2454,
+      "text": true,
+      "lines": 85
+    },
+    {
+      "path": "tests/test_s1_01_models.py",
+      "sha": "077e50d3677be52491efbf31b8cd99479af1df85",
+      "bytes": 4655,
+      "text": true,
+      "lines": 111
+    },
+    {
+      "path": "tests/test_s1_02_login.py",
+      "sha": "1dbc52adafa4b52f9bebd6f3458558329c5566e5",
+      "bytes": 12793,
+      "text": true,
+      "lines": 278
+    },
+    {
+      "path": "tests/test_s1_03_tokens.py",
+      "sha": "ca62c0424f1595728997e9bf78641654a74d7d99",
+      "bytes": 4020,
+      "text": true,
+      "lines": 124
+    },
+    {
+      "path": "tests/test_s1_04_refresh.py",
+      "sha": "89786c464ac503be41767088044091bf4c605e18",
+      "bytes": 8288,
+      "text": true,
+      "lines": 219
+    },
+    {
+      "path": "tests/test_s1_05_rbac.py",
+      "sha": "eb64f535c235b2b22a25befe08d6bccab547177e",
+      "bytes": 4048,
+      "text": true,
+      "lines": 108
+    },
+    {
+      "path": "tests/test_s1_06_tenant_isolation.py",
+      "sha": "4a32b24221c9b2d8e729aefe181c4fb1f235025d",
+      "bytes": 4060,
+      "text": true,
+      "lines": 93
+    },
+    {
+      "path": "tests/test_s1_07_rls.py",
+      "sha": "0d51a8aa1a2012d072373c4fec7410ae20440372",
+      "bytes": 6052,
+      "text": true,
+      "lines": 131
+    },
+    {
+      "path": "tests/test_s3_01_s3_06_tenants_categories.py",
+      "sha": "c85df15ce19bd3690d2b80221bcb7342fda79364",
+      "bytes": 7044,
+      "text": true,
+      "lines": 196
+    },
+    {
+      "path": "tests/test_s3_02_invitations.py",
+      "sha": "cf602b5007bc758f9ca6836cd13f3242852c5335",
+      "bytes": 7015,
+      "text": true,
+      "lines": 161
+    },
+    {
+      "path": "tests/test_s3_03_tenant_settings.py",
+      "sha": "4b3f9be2054b829ce8f8a14b93ebe00635df81ff",
+      "bytes": 7649,
+      "text": true,
+      "lines": 212
+    },
+    {
+      "path": "tests/test_s3_04_users.py",
+      "sha": "eee13a1beec8afeb137a58397f159214afa70a65",
+      "bytes": 6653,
+      "text": true,
+      "lines": 160
+    },
+    {
+      "path": "tests/test_s3_05_import.py",
+      "sha": "6f4b07ee4ed13d481bbaeec92d1535452c73f623",
+      "bytes": 12492,
+      "text": true,
+      "lines": 350
+    },
+    {
+      "path": "tests/test_s3_10_policies.py",
+      "sha": "cf0dd108786dadeeadc8daf35332681b534f9152",
+      "bytes": 12288,
+      "text": true,
+      "lines": 326
+    },
+    {
+      "path": "tests/test_s3_11_rule_validation.py",
+      "sha": "6f8ea9c924903651183960d4b7c9ef065dbb527f",
+      "bytes": 1720,
+      "text": true,
+      "lines": 53
+    },
+    {
+      "path": "tests/test_s3_12_policy_engine.py",
+      "sha": "603337a558ffaaf2729f82e1071e840180e358b3",
+      "bytes": 3364,
+      "text": true,
+      "lines": 109
+    },
+    {
+      "path": "tests/test_s3_13_policy_versioning.py",
+      "sha": "e509fd33f7ddd4192c6306276f13b063f152fe3b",
+      "bytes": 7737,
+      "text": true,
+      "lines": 215
+    },
+    {
+      "path": "tests/test_s3_14_default_policy.py",
+      "sha": "e0055a95724da2982ee88540f64929d1806747ef",
+      "bytes": 11722,
+      "text": true,
+      "lines": 301
+    },
+    {
+      "path": "tests/test_s3_15_policy_simulator.py",
+      "sha": "e49cfd3a01bb513e0a53e39de4296cbebd919012",
+      "bytes": 8616,
+      "text": true,
+      "lines": 239
+    },
+    {
+      "path": "tests/test_s3_16_audit.py",
+      "sha": "24d087a1d266db84d7adbba397157d5f66bea12c",
+      "bytes": 14186,
+      "text": true,
+      "lines": 374
+    },
+    {
+      "path": "tests/test_s4_01_trip_expense_receipt_models.py",
+      "sha": "fd13c2567ca5221afb45564bd793df0a9149888d",
+      "bytes": 4618,
+      "text": true,
+      "lines": 112
+    },
+    {
+      "path": "tests/test_s4_03_receipt_uploads.py",
+      "sha": "4abb3bf39cd54b527aa86b160aac18950f18f1c6",
+      "bytes": 7874,
+      "text": true,
+      "lines": 204
+    },
+    {
+      "path": "tests/test_s4_09_trip_expense_openapi.py",
+      "sha": "d9620e3d767cff353c81d10a890098ed39eb93be",
+      "bytes": 6799,
+      "text": true,
+      "lines": 172
+    },
+    {
+      "path": "tests/test_s4_17_offline_idempotency.py",
+      "sha": "38804bd83e88b21be11278892d591a0c9e75f548",
+      "bytes": 4298,
+      "text": true,
+      "lines": 117
+    },
+    {
+      "path": "tests/test_s4_trips_expenses_integration.py",
+      "sha": "86d9a9766d4eb95125c3e4b143dcf8491d512141",
+      "bytes": 14025,
+      "text": true,
+      "lines": 378
+    },
+    {
+      "path": "tests/test_s5_03_ocr_persistence.py",
+      "sha": "bace85e0d7d5690772fa2e65e0baddf710971d82",
+      "bytes": 26356,
+      "text": true,
+      "lines": 585
+    },
+    {
+      "path": "tests/test_system_routes.py",
+      "sha": "1c553270eda2f785786ae8e73763e4a9da0382fc",
+      "bytes": 1154,
+      "text": true,
+      "lines": 42
+    },
+    {
+      "path": "uv.lock",
+      "sha": "6850166d64606184539aa5a755e331b471dddd7e",
+      "bytes": 101100,
+      "text": true,
+      "lines": 812
+    }
+  ],
+  "scope": "Inventário completo da revisão e histórico remoto; revisão semântica concentrada nos contratos e fluxos afetados. Não equivale à inspeção manual linha a linha de todos os commits."
+}
