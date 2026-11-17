@@ -234,3 +234,150 @@ async def test_admin_can_decide_individual_expenses_with_audit():
     assert expense_logs[1]["reason"] == "Valor incompatível com a nota"
     await client.aclose()
     await engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", ["colaborador", "financeiro"])
+async def test_non_approver_roles_cannot_decide_anything(role):
+    engine, client, current, audit, trips, expenses = await _build_scenario()
+    current["user"] = AuthenticatedUser(id=uuid4(), tenant_id=TENANT_A, role=role)
+
+    calls = [
+        client.post(f"/trips/{trips['approve']}/approve"),
+        client.post(f"/trips/{trips['reject']}/reject", json={"reason": "x"}),
+        client.post(f"/expenses/{expenses['approve']}/approve"),
+        client.post(f"/expenses/{expenses['reject']}/reject", json={"reason": "x"}),
+    ]
+    for call in calls:
+        assert (await call).status_code == 403
+    assert audit.logs == []
+    await client.aclose()
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_super_admin_without_tenant_cannot_decide():
+    engine, client, current, audit, trips, _ = await _build_scenario()
+    current["user"] = AuthenticatedUser(id=uuid4(), tenant_id=None, role="super_admin")
+
+    response = await client.post(f"/trips/{trips['approve']}/approve")
+    assert response.status_code == 403
+    assert audit.logs == []
+    await client.aclose()
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_admin_cannot_decide_expense_of_own_trip():
+    engine, client, current, audit, trips, _ = await _build_scenario()
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    own_expense_id = uuid4()
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with sessions() as database:
+        database.add(
+            Expense(
+                id=own_expense_id,
+                tenant_id=TENANT_A,
+                trip_id=trips["own"],
+                category_id=CATEGORY_ID,
+                amount=Decimal("10.00"),
+                expense_date=date(2026, 11, 2),
+                status="registrada",
+            )
+        )
+        await database.commit()
+
+    current["user"] = AuthenticatedUser(id=OWNER_ADMIN_ID, tenant_id=TENANT_A, role="admin")
+    response = await client.post(f"/expenses/{own_expense_id}/approve")
+    assert response.status_code == 403
+    assert audit.logs == []
+    await client.aclose()
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_expense_cannot_be_decided_twice_nor_after_trip_decision():
+    engine, client, _, audit, trips, expenses = await _build_scenario()
+
+    first = await client.post(f"/expenses/{expenses['approve']}/approve")
+    assert first.status_code == 200
+    twice = await client.post(
+        f"/expenses/{expenses['approve']}/reject", json={"reason": "Mudei de ideia"}
+    )
+    assert twice.status_code == 409
+
+    trip_decision = await client.post(f"/trips/{trips['expenses']}/approve")
+    assert trip_decision.status_code == 200
+    late = await client.post(f"/expenses/{expenses['reject']}/approve")
+    assert late.status_code == 409
+
+    assert [log["resource_type"] for log in audit.logs] == ["expense", "trip"]
+    await client.aclose()
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_reject_body_rejects_extra_fields_and_long_reason():
+    engine, client, _, audit, trips, _ = await _build_scenario()
+
+    extra = await client.post(
+        f"/trips/{trips['reject']}/reject",
+        json={"reason": "ok", "status": "aprovada"},
+    )
+    assert extra.status_code == 422
+    too_long = await client.post(
+        f"/trips/{trips['reject']}/reject", json={"reason": "x" * 501}
+    )
+    assert too_long.status_code == 422
+    assert audit.logs == []
+    await client.aclose()
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_decision_is_not_applied_when_audit_trail_fails():
+    engine, client, _, _, trips, _ = await _build_scenario()
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.presentation.http.trips import get_approval_audit_collection_dep
+
+    class BrokenAudit:
+        async def record(self, **fields):
+            raise RuntimeError("mongo fora do ar")
+
+    client._transport.app.dependency_overrides[get_approval_audit_collection_dep] = (
+        lambda: BrokenAudit()
+    )
+    response = await client.post(f"/trips/{trips['approve']}/approve")
+    assert response.status_code == 503
+
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with sessions() as database:
+        trip = await database.get(Trip, trips["approve"])
+        assert trip.status == TripStatus.aguardando_aprovacao
+    await client.aclose()
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_audit_records_who_when_before_and_after():
+    engine, client, _, audit, trips, _ = await _build_scenario()
+
+    response = await client.post(
+        f"/trips/{trips['reject']}/reject", json={"reason": "  Sem nota fiscal  "}
+    )
+    assert response.status_code == 200
+
+    log = audit.logs[-1]
+    assert log["user_id"] == str(ADMIN_ID)
+    assert log["tenant_id"] == str(TENANT_A)
+    assert log["resource_id"] == str(trips["reject"])
+    assert log["action"] == "rejeicao"
+    assert log["reason"] == "Sem nota fiscal"
+    assert log["antes"]["status"] == "aguardando_aprovacao"
+    assert log["depois"]["status"] == "rejeitada"
+    assert log["antes"]["user_id"] == str(COLLABORATOR_ID)
+    assert log["data"]
+    await client.aclose()
+    await engine.dispose()

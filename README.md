@@ -300,13 +300,26 @@ tenant. A resposta da despesa contém o resultado real do motor de políticas.
 
 O [contrato de persistência e leitura](docs/s5-03-ocr-persistence.md) documenta a integração com o worker, os estados e a consulta autenticada `GET /expenses/{expense_id}/ocr`.
 
-### Aprovação de viagens e despesas
+### Aprovação de viagens e despesas — S5-07 e S5-08
 
-Ao encerrar uma viagem, a API muda seu estado para `aguardando_aprovacao`, desde
-que nenhuma despesa esteja em `processando` ou `revisar`. Usuários `admin` do
-mesmo tenant decidem por viagem ou despesa nas rotas `/approve` e `/reject`.
-Rejeições exigem motivo, e o gestor não pode decidir a própria viagem. Cada
-decisão registra no MongoDB quem decidiu, quando, o estado anterior e o novo.
+Ao encerrar uma viagem (`PATCH /trips/{id}/close`), a API muda seu estado para
+`aguardando_aprovacao`. O envio é bloqueado com `409` enquanto alguma despesa
+estiver em `revisar` ou com a nota ainda no OCR (`receipt.ocr_status` em
+`pendente` ou `processando`).
+
+| Método | Rota | Quem | Resultado |
+|---|---|---|---|
+| GET | `/approvals/trips` | `admin` | fila do tenant em `aguardando_aprovacao`, sem as viagens do próprio aprovador |
+| POST | `/trips/{id}/approve` | `admin` | viagem `aprovada` |
+| POST | `/trips/{id}/reject` | `admin` | viagem `rejeitada`; corpo `{"reason": "..."}` obrigatório |
+| POST | `/expenses/{id}/approve` | `admin` | despesa `aprovada` |
+| POST | `/expenses/{id}/reject` | `admin` | despesa `rejeitada`; motivo obrigatório |
+
+O aprovador é qualquer `admin` do mesmo tenant (o tenant vem do token), e
+ninguém decide a própria viagem nem as despesas dela. Cada decisão grava na
+coleção `approval_audit` do MongoDB quem decidiu, quando, o motivo e os
+estados anterior e posterior. Se a trilha de auditoria falhar, a decisão é
+desfeita e a API responde `503`.
 
 ### Rotas de sistema
 

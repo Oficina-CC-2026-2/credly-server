@@ -109,6 +109,21 @@ def _trip_audit_snapshot(trip: Trip) -> dict[str, object]:
     }
 
 
+_OCR_IN_PROGRESS = frozenset({ReceiptOcrStatus.pendente, ReceiptOcrStatus.processando})
+
+
+def _blocks_submission(expense: Expense) -> bool:
+    """Despesa ainda em processamento (OCR na fila/rodando) ou aguardando revisão.
+
+    O estado "processando" do OCR fica em ``receipt.ocr_status``; ``expense.status``
+    só chega a ``revisar`` quando o OCR termina com baixa confiança.
+    """
+    if expense.status in {"processando", "revisar"}:
+        return True
+    receipt = expense.__dict__.get("receipt")
+    return receipt is not None and receipt.ocr_status in _OCR_IN_PROGRESS
+
+
 def _expense_audit_snapshot(expense: Expense) -> dict[str, object]:
     return {
         "id": expense.id,
@@ -337,9 +352,11 @@ async def close_trip(
     user: TenantUser,
     db: Session,
 ) -> TripCloseResponse:
+    # Lock da linha: dois envios simultâneos não podem disparar a notificação duas vezes.
     trip = await db.scalar(
         select(Trip)
         .where(Trip.id == trip_id, Trip.tenant_id == user.tenant_id)
+        .with_for_update()
     )
     if trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
@@ -357,16 +374,13 @@ async def close_trip(
     expenses = (
         await db.scalars(
             select(Expense)
-            .options(selectinload(Expense.category))
+            .options(selectinload(Expense.category), selectinload(Expense.receipt))
             .where(Expense.trip_id == trip.id, Expense.tenant_id == user.tenant_id)
         )
     ).all()
 
-    blocked_expense = next(
-        (expense for expense in expenses if expense.status in {"processando", "revisar"}),
-        None,
-    )
-    if blocked_expense is not None:
+    # S5-07: a viagem só segue para aprovação sem despesas em processamento ou revisão.
+    if any(_blocks_submission(expense) for expense in expenses):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "Existem despesas em processamento ou revisão",
@@ -427,6 +441,60 @@ async def close_trip(
 # S5-08: Aprovação e rejeição
 # =============================================================================
 
+@router.get(
+    "/approvals/trips",
+    response_model=TripListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Fila de aprovação",
+    description="Viagens do tenant em `aguardando_aprovacao`, mais antigas primeiro. "
+    "O tenant vem do token e as viagens do próprio aprovador ficam de fora, "
+    "porque ninguém aprova a própria viagem. Apenas `admin`.",
+)
+async def list_pending_approvals(
+    user: Approver,
+    db: Session,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> TripListResponse:
+    filters = (
+        Trip.tenant_id == user.tenant_id,
+        Trip.status == TripStatus.aguardando_aprovacao,
+        Trip.user_id != user.id,
+    )
+    total = await db.scalar(select(func.count(Trip.id)).where(*filters)) or 0
+    trips = (
+        await db.scalars(
+            select(Trip)
+            .where(*filters)
+            .order_by(Trip.end_date.asc(), Trip.created_at.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return TripListResponse(
+        items=[TripResponse.model_validate(t) for t in trips],
+        page=page,
+        page_size=page_size,
+        total=total,
+    )
+
+
+async def _record_decision(
+    db: AsyncSession,
+    audit: ApprovalAuditCollection,
+    **fields: object,
+) -> None:
+    """Grava a trilha antes do commit: sem auditoria, a decisão não é efetivada."""
+    try:
+        await audit.record(**fields)
+    except Exception:
+        await db.rollback()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Trilha de auditoria indisponível; a decisão não foi registrada",
+        ) from None
+
+
 async def _trip_for_decision(
     trip_id: UUID,
     user: AuthenticatedUser,
@@ -465,7 +533,9 @@ async def _decide_trip(
     trip.status = decision
     await db.flush()
     after = _trip_audit_snapshot(trip)
-    await audit.record(
+    await _record_decision(
+        db,
+        audit,
         user_id=user.id,
         tenant_id=user.tenant_id,
         resource_type="trip",
@@ -556,7 +626,9 @@ async def _decide_expense(
     expense.status = decision
     await db.flush()
     after = _expense_audit_snapshot(expense)
-    await audit.record(
+    await _record_decision(
+        db,
+        audit,
         user_id=user.id,
         tenant_id=user.tenant_id,
         resource_type="expense",

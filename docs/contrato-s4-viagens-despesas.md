@@ -250,7 +250,7 @@ Sem corpo.
 
 ## Encerrar viagem — `PATCH /trips/{trip_id}/close` (S4-06)
 
-Envia a viagem encerrada para `aguardando_aprovacao`, grava end_date e salva o resumo consolidado por categoria. Despesas em `processando` ou `revisar` impedem o envio, e a viagem deixa de aceitar alterações.
+Envia a viagem encerrada para `aguardando_aprovacao`, grava end_date e salva o resumo consolidado por categoria. Despesas em `revisar` ou com a nota ainda no OCR (`receipt.ocr_status` `pendente` ou `processando`) impedem o envio, e a viagem deixa de aceitar alterações.
 
 Requisição:
 
@@ -302,6 +302,10 @@ Resposta `200 OK`:
 | 409 | A viagem está encerrada e não aceita alterações. | Viagem encerrada |
 | 422 | Corpo ou parâmetros inválidos (formato, valor ≤ 0, mais de 2 casas, data antes do início da viagem, campo desconhecido). | lista de erros de validação |
 
+## Fila de aprovação (S5-07)
+
+`GET /approvals/trips?page=1&page_size=20`, apenas `admin`. Lista as viagens do tenant do token em `aguardando_aprovacao`, mais antigas primeiro, sem as viagens do próprio aprovador. A resposta segue o formato paginado de `GET /trips`.
+
 ## Aprovar ou rejeitar viagem e despesa (S5-08)
 
 Somente um usuário `admin` do mesmo tenant pode decidir. O gestor não pode decidir a própria viagem nem suas despesas. A viagem precisa estar em `aguardando_aprovacao`; uma decisão repetida responde `409 Conflict`.
@@ -314,7 +318,7 @@ Para aprovar, envie `POST` sem corpo para `/trips/{trip_id}/approve` ou `/expens
 }
 ```
 
-A resposta contém o recurso com status `aprovada` ou `rejeitada`. Cada decisão grava no MongoDB o gestor, o instante, o tenant, o recurso, o motivo e os estados anterior e posterior.
+A resposta contém o recurso com status `aprovada` ou `rejeitada`. Cada decisão grava no MongoDB o gestor, o instante, o tenant, o recurso, o motivo e os estados anterior e posterior. Se a gravação da auditoria falhar, a decisão é desfeita e a resposta é `503`.
 
 | Código | Quando |
 | --- | --- |
@@ -322,7 +326,8 @@ A resposta contém o recurso com status `aprovada` ou `rejeitada`. Cada decisão
 | 403 | Papel diferente de `admin` ou tentativa de decidir a própria viagem. |
 | 404 | Recurso inexistente ou pertencente a outro tenant. |
 | 409 | Viagem fora de `aguardando_aprovacao` ou recurso já decidido. |
-| 422 | Motivo de rejeição ausente, vazio ou maior que 500 caracteres. |
+| 422 | Motivo de rejeição ausente, vazio ou maior que 500 caracteres, ou campo extra no corpo. |
+| 503 | Trilha de auditoria indisponível; nada foi alterado. |
 
 ## Envio da nota — `POST /uploads/receipts` (S4-03)
 
