@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import re
+import filetype
+import httpx
 from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID, uuid4
 
@@ -112,6 +114,34 @@ class S3ReceiptStorage:
             headers={},
         )
 
+
+    def verify_receipt_content(
+        self, tenant_id: UUID, object_key: str, *, client: httpx.Client | None = None
+    ) -> str:
+        """S6-01: confere o tipo REAL do arquivo enviado (magic bytes).
+
+        A URL pré-assinada garante tamanho e Content-Type declarados, mas não o
+        conteúdo. Chamar antes do OCR. Retorna o MIME detectado ou levanta
+        InvalidReceiptUpload.
+        """
+        read = self.create_receipt_read_url(tenant_id, object_key)  # valida tenant e formato da chave
+        expected_extension = object_key.rsplit(".", 1)[-1]
+
+        http = client or httpx.Client(timeout=10)
+        try:
+            response = http.get(read.url, headers={"Range": "bytes=0-2047"})
+        finally:
+            if client is None:
+                http.close()
+
+        if response.status_code not in (200, 206):
+            raise InvalidReceiptUpload("Nota não encontrada no armazenamento")
+
+        kind = filetype.guess(response.content)
+        if kind is None or ALLOWED_RECEIPT_TYPES.get(kind.mime) != expected_extension:
+            raise InvalidReceiptUpload("Conteúdo do arquivo não corresponde ao formato declarado")
+        return kind.mime
+    
     def _presign(
         self,
         method: str,

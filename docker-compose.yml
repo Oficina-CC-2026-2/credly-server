@@ -6,7 +6,7 @@ services:
       - "8000:8000"
     volumes:
       - ./app:/code/app
-    command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --no-server-header
     environment:
       CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
       CREDLY_POSTGRES_USER: ${POSTGRES_USER:-credly}
@@ -19,13 +19,14 @@ services:
       CREDLY_MONGO_URL: mongodb://mongo:27017
       CREDLY_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
       CREDLY_OBJECT_STORAGE_ENDPOINT: ${CREDLY_OBJECT_STORAGE_ENDPOINT:-http://localhost:9000}
+      CREDLY_OBJECT_STORAGE_INTERNAL_ENDPOINT: http://minio:9000
       CREDLY_OBJECT_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:-credly-minio}
       CREDLY_OBJECT_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-credly-minio-development}
       CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
       CREDLY_CORS_ALLOWED_ORIGINS: ${CREDLY_CORS_ALLOWED_ORIGINS:-http://localhost:8081,http://127.0.0.1:8081}
       CREDLY_ACCESS_TOKEN_TTL_SECONDS: ${CREDLY_ACCESS_TOKEN_TTL_SECONDS:-300}
       CREDLY_REFRESH_TOKEN_TTL_SECONDS: ${CREDLY_REFRESH_TOKEN_TTL_SECONDS:-604800}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-${CREDLY_JWT_SECRET:?Configure JWT_SECRET_KEY}}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Configure JWT_SECRET_KEY no .env}
     depends_on:
       redis:
         condition: service_healthy
