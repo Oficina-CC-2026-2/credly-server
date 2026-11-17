@@ -329,6 +329,20 @@ A resposta contém o recurso com status `aprovada` ou `rejeitada`. Cada decisão
 | 422 | Motivo de rejeição ausente, vazio ou maior que 500 caracteres, ou campo extra no corpo. |
 | 503 | Trilha de auditoria indisponível; nada foi alterado. |
 
+## Notificações in-app (S5-12) e por e-mail (S5-15)
+
+Qualquer usuário com tenant lê apenas as próprias notificações. O tenant e o usuário vêm do token.
+
+| Método | Rota | Resultado |
+| --- | --- | --- |
+| GET | `/notifications?unread_only=false&page=1&page_size=20` | `{items, page, page_size, total, unread_count}`, mais recentes primeiro |
+| POST | `/notifications/{id}/read` | `204`; `404` se a notificação não for do usuário |
+| POST | `/notifications/read-all` | `{"updated": n}` |
+
+Cada item tem `id`, `kind` (`viagem_enviada`, `viagem_aprovada`, `viagem_rejeitada`, `despesa_aprovada`, `despesa_rejeitada`), `title`, `body`, `data`, `read` e `created_at`. Nas notificações de viagem, `data.totals_by_category` traz `category_name`, `total` e `expense_count`, e `data.reason` traz o motivo da rejeição.
+
+O e-mail é enviado no envio da viagem (para os admins) e na decisão da viagem (para o dono). Decisões de despesa geram apenas a notificação in-app.
+
 ## Envio da nota — `POST /uploads/receipts` (S4-03)
 
 1. O app pede a URL com `{"content_type": "image/jpeg", "size_bytes": 2457600}`.

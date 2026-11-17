@@ -321,6 +321,27 @@ coleção `approval_audit` do MongoDB quem decidiu, quando, o motivo e os
 estados anterior e posterior. Se a trilha de auditoria falhar, a decisão é
 desfeita e a API responde `503`.
 
+### Notificações de aprovação — S5-12 e S5-15
+
+Os eventos da S5-07 e da S5-08 geram notificações com o resumo consolidado por
+categoria (total e quantidade de despesas):
+
+| Evento | Quem recebe | In-app | E-mail |
+|---|---|---|---|
+| Viagem enviada para aprovação | `admin` ativos do tenant, menos o dono | sim | sim |
+| Viagem aprovada ou rejeitada (com motivo) | dono da viagem | sim | sim |
+| Despesa aprovada ou rejeitada (com motivo) | dono da viagem | sim | não, para não gerar spam na aprovação em lote (S5-14) |
+
+As notificações in-app ficam na coleção `notifications` do MongoDB e são lidas
+pelo próprio usuário, com tenant e usuário vindos do token:
+`GET /notifications` (`unread_only`, `page`, `page_size`; devolve `unread_count`),
+`POST /notifications/{id}/read` e `POST /notifications/read-all`.
+
+O e-mail usa SMTP quando `CREDLY_SMTP_HOST` está definido (veja `.env.example`).
+Sem host, o envio só é registrado no log, com o endereço mascarado. A entrega
+acontece depois do commit, em background: falha de e-mail ou do MongoDB é
+registrada no log e não desfaz o envio nem a decisão.
+
 ### Rotas de sistema
 
 | Método | Rota | Autenticação | Resultado |

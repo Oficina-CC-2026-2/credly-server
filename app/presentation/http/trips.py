@@ -1,17 +1,26 @@
 """Endpoints do épico Viagens & Despesas (S4-02, S4-04, S4-05, S4-06, S4-07)."""
+import logging
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import (
+    APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status,
+)
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
-from app.application.notifications import NotifyAdminTripClosedUseCase
+from app.application.notifications import (
+    ApprovalNotifier,
+    CategoryLine,
+    ExpenseSnapshot,
+    Recipient,
+    TripSnapshot,
+)
 from app.core.middleware.tenant_context import tenant_context
 from app.db.mongo.collections import (
     ApprovalAuditCollection,
@@ -28,6 +37,8 @@ from app.db.postgres.models import (
     ReimbursementPolicy,
     Trip,
     TripStatus,
+    User,
+    UserRole,
 )
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
@@ -40,6 +51,7 @@ from app.modules.policies.engine import (
     evaluate,
 )
 from app.presentation.http.dependencies import get_current_user
+from app.presentation.http.notifications import get_approval_notifier
 from app.presentation.http.trip_schemas import (
     ENDPOINT_DOCS,
     CategoryTotal,
@@ -57,6 +69,9 @@ from app.presentation.http.trip_schemas import (
     TripResponse,
     TripSummary,
 )
+
+
+logger = logging.getLogger("credly.notifications")
 
 
 async def session() -> AsyncSession:
@@ -93,6 +108,7 @@ def get_approval_audit_collection_dep() -> ApprovalAuditCollection:
 
 
 Approver = Annotated[AuthenticatedUser, Depends(require_approver)]
+Notifier = Annotated[ApprovalNotifier, Depends(get_approval_notifier)]
 ApprovalAudit = Annotated[
     ApprovalAuditCollection, Depends(get_approval_audit_collection_dep)
 ]
@@ -183,6 +199,62 @@ def _compute_aggregates(
         for cid in sorted(cat_totals.keys(), key=lambda c: categories_map.get(c, ""))
     ]
     return totals_by_category, total_amount
+
+
+# =============================================================================
+# S5-12 / S5-15: dados para as notificações (montados após o commit)
+# =============================================================================
+
+def _recipient(user: User) -> Recipient:
+    return Recipient(id=user.id, name=user.name, email=user.email)
+
+
+async def _trip_snapshot(db: AsyncSession, trip: Trip) -> TripSnapshot | None:
+    owner = await db.scalar(
+        select(User).where(User.id == trip.user_id, User.tenant_id == trip.tenant_id)
+    )
+    if owner is None:
+        logger.warning("Viagem %s sem usuário dono; notificação não enviada", trip.id)
+        return None
+    expenses = (
+        await db.scalars(
+            select(Expense).where(Expense.trip_id == trip.id, Expense.tenant_id == trip.tenant_id)
+        )
+    ).all()
+    categories = (
+        await db.scalars(select(ExpenseCategory).where(ExpenseCategory.tenant_id == trip.tenant_id))
+    ).all()
+    totals, total = _compute_aggregates(list(expenses), {c.id: c.name for c in categories})
+    return TripSnapshot(
+        id=trip.id,
+        tenant_id=trip.tenant_id,
+        owner=_recipient(owner),
+        origin_city=trip.origin_city,
+        start_date=trip.start_date,
+        end_date=trip.end_date,
+        total=total,
+        categories=[CategoryLine(t.category_name, t.total, t.expense_count) for t in totals],
+    )
+
+
+async def _tenant_approvers(db: AsyncSession, tenant_id: UUID) -> list[Recipient]:
+    admins = (
+        await db.scalars(
+            select(User).where(
+                User.tenant_id == tenant_id,
+                User.role == UserRole.admin,
+                User.is_active.is_(True),
+            )
+        )
+    ).all()
+    return [_recipient(a) for a in admins]
+
+
+async def _approver_name(db: AsyncSession, user: AuthenticatedUser) -> str:
+    approver = await db.scalar(
+        select(User).where(User.id == user.id, User.tenant_id == user.tenant_id)
+    )
+    return approver.name if approver is not None else "o gestor"
 
 
 # =============================================================================
@@ -351,6 +423,8 @@ async def close_trip(
     body: TripClose,
     user: TenantUser,
     db: Session,
+    notifier: Notifier,
+    background: BackgroundTasks,
 ) -> TripCloseResponse:
     # Lock da linha: dois envios simultâneos não podem disparar a notificação duas vezes.
     trip = await db.scalar(
@@ -407,22 +481,13 @@ async def close_trip(
     await db.commit()
     await db.refresh(trip)
 
-    # S4-07: Disparar notificação ao Admin
-    violations_count = sum(1 for e in expenses if e.policy_status in ("alerta", "violacao"))
-    NotifyAdminTripClosedUseCase().execute(
-        tenant_id=str(user.tenant_id),
-        trip_data={
-            "id": str(trip.id),
-            "origin_city": trip.origin_city,
-            "totals_by_category": [
-                {"category_name": tc.category_name, "total": float(tc.total)}
-                for tc in totals_by_cat
-            ],
-            "total_general": float(total_amount),
-            "violations_count": violations_count,
-        },
-        user_name=getattr(user, "email", str(user.id)),
-    )
+    # S4-07 / S5-12 / S5-15: avisa os admins do tenant, com o resumo por categoria.
+    # Depois do commit e em background: falha de entrega não desfaz o envio.
+    snapshot = await _trip_snapshot(db, trip)
+    if snapshot is not None:
+        background.add_task(
+            notifier.trip_submitted, snapshot, await _tenant_approvers(db, trip.tenant_id)
+        )
 
     return TripCloseResponse(
         id=trip.id,
@@ -527,6 +592,8 @@ async def _decide_trip(
     user: AuthenticatedUser,
     db: AsyncSession,
     audit: ApprovalAuditCollection,
+    notifier: ApprovalNotifier,
+    background: BackgroundTasks,
 ) -> TripResponse:
     trip = await _trip_for_decision(trip_id, user, db)
     before = _trip_audit_snapshot(trip)
@@ -547,6 +614,15 @@ async def _decide_trip(
     )
     await db.commit()
     await db.refresh(trip)
+    snapshot = await _trip_snapshot(db, trip)
+    if snapshot is not None:
+        background.add_task(
+            notifier.trip_decided,
+            snapshot,
+            approved=decision == TripStatus.aprovada,
+            reason=reason,
+            decided_by=await _approver_name(db, user),
+        )
     return TripResponse.model_validate(trip)
 
 
@@ -561,9 +637,11 @@ async def approve_trip(
     user: Approver,
     db: Session,
     audit: ApprovalAudit,
+    notifier: Notifier,
+    background: BackgroundTasks,
 ) -> TripResponse:
     return await _decide_trip(
-        trip_id, TripStatus.aprovada, None, user, db, audit
+        trip_id, TripStatus.aprovada, None, user, db, audit, notifier, background
     )
 
 
@@ -579,9 +657,11 @@ async def reject_trip(
     user: Approver,
     db: Session,
     audit: ApprovalAudit,
+    notifier: Notifier,
+    background: BackgroundTasks,
 ) -> TripResponse:
     return await _decide_trip(
-        trip_id, TripStatus.rejeitada, body.reason, user, db, audit
+        trip_id, TripStatus.rejeitada, body.reason, user, db, audit, notifier, background
     )
 
 
@@ -620,6 +700,8 @@ async def _decide_expense(
     user: AuthenticatedUser,
     db: AsyncSession,
     audit: ApprovalAuditCollection,
+    notifier: ApprovalNotifier,
+    background: BackgroundTasks,
 ) -> ExpenseResponse:
     expense = await _expense_for_decision(expense_id, user, db)
     before = _expense_audit_snapshot(expense)
@@ -640,6 +722,25 @@ async def _decide_expense(
     )
     await db.commit()
     await db.refresh(expense)
+    owner = await db.scalar(
+        select(User).where(User.id == expense.trip.user_id, User.tenant_id == expense.tenant_id)
+    )
+    category = await db.get(ExpenseCategory, expense.category_id)
+    if owner is not None:
+        background.add_task(
+            notifier.expense_decided,
+            ExpenseSnapshot(
+                id=expense.id,
+                trip_id=expense.trip_id,
+                tenant_id=expense.tenant_id,
+                owner=_recipient(owner),
+                category_name=category.name if category is not None else "Outros",
+                amount=expense.amount,
+                expense_date=expense.expense_date,
+            ),
+            approved=decision == "aprovada",
+            reason=reason,
+        )
     return _to_expense_response(expense)
 
 
@@ -654,8 +755,12 @@ async def approve_expense(
     user: Approver,
     db: Session,
     audit: ApprovalAudit,
+    notifier: Notifier,
+    background: BackgroundTasks,
 ) -> ExpenseResponse:
-    return await _decide_expense(expense_id, "aprovada", None, user, db, audit)
+    return await _decide_expense(
+        expense_id, "aprovada", None, user, db, audit, notifier, background
+    )
 
 
 @router.post(
@@ -670,9 +775,11 @@ async def reject_expense(
     user: Approver,
     db: Session,
     audit: ApprovalAudit,
+    notifier: Notifier,
+    background: BackgroundTasks,
 ) -> ExpenseResponse:
     return await _decide_expense(
-        expense_id, "rejeitada", body.reason, user, db, audit
+        expense_id, "rejeitada", body.reason, user, db, audit, notifier, background
     )
 
 
