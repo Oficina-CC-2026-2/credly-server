@@ -31,6 +31,7 @@ from app.db.postgres.models import (
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
 from app.modules.expenses.ocr import OcrExtraction
+from app.modules.expenses.policy_evaluation import revalidate_expense
 from app.modules.policies.engine import (
     ExpenseInput,
     PolicyInput,
@@ -337,13 +338,11 @@ async def correct_expense_ocr(
         "expense_date": expense.expense_date.isoformat(),
     }
     amount = body.amount.quantize(Decimal("0.01"))
-    if (expense.amount, expense.category_id, expense.expense_date) != (amount, category_id, body.expense_date):
-        expense.policy_status = None
-        expense.policy_reasons = []
     expense.amount = amount
     expense.category_id = category_id
     expense.expense_date = body.expense_date
     expense.status = "validado"
+    await revalidate_expense(db, expense)
     db.add(ExpenseOcrCorrection(
         tenant_id=expense.tenant_id,
         expense_id=expense.id,
