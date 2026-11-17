@@ -1,6 +1,6 @@
 # Onda 2 — S5-06 e S6-16 — Pedro Pignata
 
-Revalidação e consolidação em 17/11/2026. Branch `codex/pignata-onda2-main`; destino `main`. Entrega vinculada à Onda 1 [PR #27](https://github.com/Oficina-CC-2026-2/credly-server/pull/27).
+Revalidação e consolidação em 17/11/2026. Branch `pignata-onda2-main`; destino `main`. Entrega vinculada à Onda 1 [PR #27](https://github.com/Oficina-CC-2026-2/credly-server/pull/27).
 
 ## Ordem de revisão e integração
 
@@ -58,7 +58,7 @@ O workflow existente do servidor roda em PRs para main, com PostgreSQL 15. O PR 
 
 ## Arquivos e dependências
 
-Código servidor: `app/modules/expenses/policy_evaluation.py`, `ocr.py`, `app/presentation/http/trips.py`, `trip_schemas.py`, `super_admin_dashboard.py`, `app/main.py`; migration, testes e documentação. Código novo da onda comparável com `git diff codex/pignata-onda1-main...codex/pignata-onda2-main`.
+Código servidor: `app/modules/expenses/policy_evaluation.py`, `ocr.py`, `app/presentation/http/trips.py`, `trip_schemas.py`, `super_admin_dashboard.py`, `app/main.py`; migration, testes e documentação. Código novo da onda comparável com `git diff pignata-onda1-main...pignata-onda2-main`.
 
 - Lucas: integrar S5-01 → extrator S5-02 → adaptador `persist_extracted_receipt_ocr`; a existência do serviço não prova execução real de Celery/Tesseract/LLM.
 - Mariana: contrato disponível e já integrado; sem nova dependência bloqueante nesta onda.
