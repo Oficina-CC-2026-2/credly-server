@@ -56,3 +56,7 @@ A UI fica em `/app/super-admin/dashboard`, com links na área inicial e na naveg
 - O GitHub recusou a publicação de alterações em workflows porque a credencial OAuth não tem escopo workflow. As alterações para incluir MongoDB e os destinos de integração foram preservadas no patch local output/credly/onda2-server-ci.patch, fora do repositório. O código e os testes foram publicados com o workflow original. A execução remota para esta base fica pendente da aplicação do patch por uma credencial autorizada.
 
 O aceite manual de frontend conectado à API publicada, a integração do worker e o alinhamento das definições de métricas ficam no checklist do time. Nenhuma ação da Onda 3 foi iniciada.
+
+## Atualização de 17/11/2026
+
+A entrega foi reconciliada com `merge-Sprint-4` em `b22d897` e reorganizada para main, preservando as correções de segurança/LGPD. Consulte [o relatório atual](pignata/onda-2-relatorio.md) para os 229 testes reais, os novos casos de falha do motor e os limites de CI/homologação. Os resultados anteriores acima são históricos.

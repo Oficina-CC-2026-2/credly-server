@@ -775,3 +775,50 @@ async def test_s616_dashboard_counts_and_role_restriction(case):
                 assert await db.get(Trip, case.trip) is None
         finally:
             tenant_context.reset(tenant)
+
+
+@pytest.mark.anyio
+async def test_s506_engine_failure_does_not_confirm_ocr_and_retry_converges(case, monkeypatch):
+    from app.modules.expenses import policy_evaluation
+
+    def fail_engine(*args):
+        raise RuntimeError("falha sintetica do motor")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy_evaluation, "evaluate", fail_engine)
+        with pytest.raises(RuntimeError, match="falha sintetica do motor"):
+            await persist(case)
+    expense, receipt = await read_rows(case)
+    assert (expense.status, expense.amount) == ("registrada", Decimal("50.00"))
+    assert (expense.policy_status, expense.policy_reasons) == ("alerta", ["Motivo anterior"])
+    assert receipt.mongo_ref_id is None
+    assert await case.raw_mongo.count_documents({}) == 1
+    assert await persist(case) == "persisted"
+    expense, receipt = await read_rows(case)
+    assert (expense.status, expense.policy_status, expense.policy_reasons) == ("validado", "conforme", [])
+    assert receipt.mongo_ref_id is not None
+    assert await case.raw_mongo.count_documents({}) == 1
+
+
+@pytest.mark.anyio
+async def test_s506_engine_failure_rolls_back_manual_correction_and_audit(case, monkeypatch):
+    from app.modules.expenses import policy_evaluation
+
+    await persist_s502_extraction(case, typed_amount=50.00)
+
+    def fail_engine(*args):
+        raise RuntimeError("falha sintetica do motor")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy_evaluation, "evaluate", fail_engine)
+        async with client(case, "colaborador") as http:
+            with pytest.raises(RuntimeError, match="falha sintetica do motor"):
+                await http.patch(f"/expenses/{case.expense}/ocr", json=correction_payload(case))
+    expense, _ = await read_rows(case)
+    assert (expense.status, expense.amount) == ("revisar", Decimal("50.00"))
+    assert await read_corrections(case) == []
+    async with client(case, "colaborador") as http:
+        response = await http.patch(f"/expenses/{case.expense}/ocr", json=correction_payload(case))
+    assert response.status_code == 200
+    assert response.json()["policy_status"] == "conforme"
+    assert len(await read_corrections(case)) == 1

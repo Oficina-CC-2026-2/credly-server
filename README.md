@@ -677,3 +677,5 @@ exemplos e códigos de erro.
 ## Onda 2 — política e Super Admin
 
 A [documentação da Onda 2](docs/onda-2-pignata.md) descreve a revalidação após OCR/correção e o endpoint exclusivo de métricas globais. Aplique as migrations antes de consumir o dashboard.
+
+Relatórios atualizados de Pignata (17/11): [Onda 1](docs/pignata/onda-1-relatorio.md), [Onda 2](docs/pignata/onda-2-relatorio.md), [auditoria](docs/pignata/auditoria-2026-11-17.md).
