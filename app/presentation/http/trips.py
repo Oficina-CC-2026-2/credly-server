@@ -465,8 +465,10 @@ async def close_trip(
             "Existem despesas em processamento ou revisão",
         )
 
+    now = datetime.now(timezone.utc)
     trip.status = TripStatus.aguardando_aprovacao
     trip.end_date = end_date
+    trip.submitted_at = now
 
     all_categories = (
         await db.scalars(select(ExpenseCategory).where(ExpenseCategory.tenant_id == user.tenant_id))
@@ -474,7 +476,6 @@ async def close_trip(
     cat_map = {c.id: c.name for c in all_categories}
 
     totals_by_cat, total_amount = _compute_aggregates(list(expenses), cat_map)
-    now = datetime.now(timezone.utc)
 
     summary = TripSummary(
         total=total_amount,
@@ -674,6 +675,7 @@ async def _apply_trip_decision(
     """Muda o estado e grava a auditoria; o commit fica com quem chama."""
     before = _trip_audit_snapshot(trip)
     trip.status = decision
+    trip.decided_at = datetime.now(timezone.utc)
     await db.flush()
     after = _trip_audit_snapshot(trip)
     fields: dict[str, object] = {}

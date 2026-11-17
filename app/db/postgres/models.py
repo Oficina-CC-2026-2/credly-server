@@ -313,6 +313,9 @@ class Trip(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # S6-06: instantes do envio (S5-07) e da decisão (S5-08) para o tempo médio de aprovação.
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     tenant: Mapped["Tenant"] = relationship(
         "Tenant", back_populates="trips", overlaps="trips,user"
