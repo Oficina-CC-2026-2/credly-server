@@ -32,6 +32,35 @@ class EmptyCSVError(UserManagementError):
     pass
 
 
+class UserStillActive(UserManagementError):
+    pass
+
+
+class UserAlreadyAnonymized(UserManagementError):
+    pass
+
+
+# S6-15 · anonimização a pedido do titular (LGPD, art. 18, IV e VI).
+# Segue o mapa da S6-03 (docs/lgpd/S6-03-mapa-de-dados.md): saem os dados com
+# retenção "enquanto ativo" (linhas 1, 3 a 7). Viagens, despesas e notas
+# (linhas 8 a 11) ficam pelo prazo fiscal, desvinculadas do titular porque o
+# usuário dono delas passa a ser anônimo.
+ANONYMIZED_FIELDS = (
+    "name", "email", "cpf", "phone", "pix_key", "pix_key_type", "department", "manager_id",
+)
+ANONYMIZED_NAME = "Titular anonimizado"
+ANONYMIZED_EMAIL_DOMAIN = "anonimizado.invalid"  # TLD reservado (RFC 2606)
+
+
+def anonymized_email(user_id: UUID) -> str:
+    """E-mail substituto, único por usuário (o tenant exige e-mail único)."""
+    return f"titular-{user_id}@{ANONYMIZED_EMAIL_DOMAIN}"
+
+
+def is_anonymized(user) -> bool:
+    return str(user.email).endswith(f"@{ANONYMIZED_EMAIL_DOMAIN}")
+
+
 MANAGED_ROLES = frozenset({"admin", "user"})
 PERSISTED_ROLE = {"admin": "admin", "user": "colaborador"}
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -69,12 +98,19 @@ class UserRepository(Protocol):
     async def list_by_tenant(self, tenant_id: UUID): ...
     async def update(self, tenant_id: UUID, user_id: UUID, changes: dict): ...
     async def deactivate(self, tenant_id: UUID, user_id: UUID): ...
+    async def anonymize(self, tenant_id: UUID, user_id: UUID): ...
+    async def commit(self) -> None: ...
+
+
+class PrivacyAudit(Protocol):
+    async def record(self, **fields) -> dict: ...
 
 
 @dataclass
 class UserManagementService:
     repository: UserRepository
     invitations: InvitationService
+    privacy_audit: PrivacyAudit | None = None
 
     @staticmethod
     def validate_role(role: str) -> None:
@@ -101,6 +137,36 @@ class UserManagementService:
 
     async def deactivate(self, tenant_id: UUID, user_id: UUID):
         return await self.repository.deactivate(tenant_id, user_id)
+
+    async def anonymize(
+        self, tenant_id: UUID, user_id: UUID, actor_id: UUID, reason: str | None = None
+    ):
+        """Apaga os dados pessoais de um usuário já desligado e registra na auditoria.
+
+        A auditoria é gravada antes do commit: se ela falhar, nada é apagado
+        (a sessão faz rollback), então nunca há anonimização sem registro.
+        """
+        if self.privacy_audit is None:
+            raise RuntimeError("Auditoria de privacidade não configurada")
+        user, invitations = await self.repository.anonymize(tenant_id, user_id)
+        await self.privacy_audit.record(
+            user_id=actor_id,
+            tenant_id=tenant_id,
+            resource_type="user",
+            resource_id=user.id,
+            action="anonimizacao_titular",
+            reason=reason,
+            # Só os nomes dos campos: o registro não pode guardar o dado apagado.
+            antes={"is_active": False, "anonimizado": False},
+            depois={
+                "is_active": False,
+                "anonimizado": True,
+                "campos_anonimizados": list(ANONYMIZED_FIELDS),
+                "convites_anonimizados": invitations,
+            },
+        )
+        await self.repository.commit()
+        return user
 
     async def import_csv(self, tenant_id: UUID, csv_content: str | bytes) -> UserImportReport:
         if isinstance(csv_content, bytes):

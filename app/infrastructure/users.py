@@ -1,10 +1,19 @@
+import secrets
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.users import ManagedUserNotFound
-from app.db.postgres.models import User, UserRole
+from app.application.users import (
+    ANONYMIZED_NAME,
+    ManagedUserNotFound,
+    UserAlreadyAnonymized,
+    UserStillActive,
+    anonymized_email,
+    is_anonymized,
+)
+from app.db.postgres.models import Invitation, InvitationStatus, User, UserRole
+from app.infrastructure.security import hash_password
 
 
 class SqlAlchemyUserManagementRepository:
@@ -50,3 +59,54 @@ class SqlAlchemyUserManagementRepository:
         await self.session.commit()
         await self.session.refresh(user)
         return user
+
+    async def anonymize(self, tenant_id: UUID, user_id: UUID) -> tuple[User, int]:
+        """S6-15: troca os dados pessoais do usuário e dos convites dele.
+
+        Não faz commit: o serviço grava a auditoria e só então chama commit().
+        Devolve o usuário e quantos convites foram anonimizados.
+        """
+        user = await self._locked(tenant_id, user_id)
+        if user.is_active:
+            raise UserStillActive("Desative o usuário antes de anonimizar os dados")
+        if is_anonymized(user):
+            raise UserAlreadyAnonymized("Os dados deste usuário já foram anonimizados")
+
+        old_email = user.email
+        new_email = anonymized_email(user.id)
+        user.name = ANONYMIZED_NAME
+        user.email = new_email
+        user.cpf = None
+        user.phone = None
+        user.pix_key = None
+        user.pix_key_type = None
+        user.department = None
+        user.manager_id = None
+        # Senha aleatória descartada: a conta não volta a ser acessível.
+        user.hashed_password = hash_password(secrets.token_urlsafe(32))
+
+        # Convites guardam e-mail e nome do titular.
+        result = await self.session.execute(
+            update(Invitation)
+            .where(
+                Invitation.tenant_id == tenant_id,
+                func.lower(Invitation.email) == old_email.lower(),
+            )
+            .values(email=new_email, name=None)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.execute(
+            update(Invitation)
+            .where(
+                Invitation.tenant_id == tenant_id,
+                Invitation.email == new_email,
+                Invitation.status == InvitationStatus.pending,
+            )
+            .values(status=InvitationStatus.revoked)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.flush()
+        return user, result.rowcount or 0
+
+    async def commit(self) -> None:
+        await self.session.commit()
