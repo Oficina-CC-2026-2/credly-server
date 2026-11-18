@@ -746,3 +746,7 @@ python3 -m app.db.seed
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 Acesse a documentação interativa Swagger em: **`http://127.0.0.1:8000/docs`**.
+
+## Isolamento S6-02
+
+O [relatório da S6-02](docs/s6-02-isolamento.md) documenta os testes de OCR, aprovação e dashboard com PostgreSQL/RLS e MongoDB reais, a base utilizada e a configuração de CI pendente.

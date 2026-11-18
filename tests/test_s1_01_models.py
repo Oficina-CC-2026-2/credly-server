@@ -104,7 +104,14 @@ def test_alembic_upgrade_downgrade():
     
     assert res_up.returncode == 0, f"Upgrade failed: {res_up.stderr}"
     
-    res_down = subprocess.run(["alembic", "downgrade", "-1"], capture_output=True, text=True, cwd=".", env=env)
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+    head_revision = scripts.get_revision(scripts.get_current_head())
+    previous = head_revision.down_revision
+    # Um merge de branches exige escolher uma revisão anterior explicitamente.
+    target = previous[0] if isinstance(previous, tuple) else previous
+    res_down = subprocess.run(["alembic", "downgrade", target or "base"], capture_output=True, text=True, cwd=".", env=env)
     assert res_down.returncode == 0, f"Downgrade failed: {res_down.stderr}"
     
     res_up2 = subprocess.run(["alembic", "upgrade", "head"], capture_output=True, text=True, cwd=".", env=env)
