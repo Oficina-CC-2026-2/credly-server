@@ -710,7 +710,6 @@ async def _record_decision(
         ) from None
 
 
->>>>>>> origin/feat/s6-06-dashboard-gestor
 async def _trip_for_decision(
     trip_id: UUID,
     user: AuthenticatedUser,
@@ -889,7 +888,6 @@ async def approve_trips_batch(
         batch_id=batch_id,
         approved=[TripResponse.model_validate(trip) for trip in approved],
         skipped=skipped,
->>>>>>> origin/feat/s6-06-dashboard-gestor
     )
 
 

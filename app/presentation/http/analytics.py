@@ -26,6 +26,7 @@ from app.modules.analytics.service import (
 )
 from app.presentation.http.dependencies import get_current_user
 from app.presentation.http.trip_schemas import UNAUTHORIZED, _error
+from app.presentation.http.trips import session as trips_session
 
 MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
 
@@ -199,7 +200,7 @@ async def require_manager(
 
 
 Manager = Annotated[AuthenticatedUser, Depends(require_manager)]
-AnalyticsSession = Annotated[AsyncSession, Depends(get_analytics_session)]
+AnalyticsSession = Annotated[AsyncSession, Depends(trips_session)]
 
 router = APIRouter(prefix="/analytics", tags=["Dashboard do Gestor e Módulo Preditivo"])
 
