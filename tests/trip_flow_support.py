@@ -56,6 +56,7 @@ class Scenario:
     store: InMemoryNotificationStore
     trips: dict[str, UUID] = field(default_factory=dict)
     expenses: dict[str, UUID] = field(default_factory=dict)
+    app: object = None
 
     def act_as(self, user: AuthenticatedUser) -> None:
         self.current["user"] = user
@@ -139,7 +140,7 @@ async def build_scenario(caller: AuthenticatedUser = ADMIN, trips: dict | None =
     app.dependency_overrides[get_approval_notifier] = lambda: ApprovalNotifier(store, mail)
     client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
     return Scenario(engine, sessions, client, current, audit, mail, store,
-                    scenario_trips, scenario_expenses)
+                    scenario_trips, scenario_expenses, app)
 
 
 def utc(year, month, day, hour=12) -> datetime:

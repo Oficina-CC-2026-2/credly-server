@@ -662,6 +662,85 @@ async def close_trip(
     )
 
 
+@router.post(
+    "/trips/{trip_id}/reopen",
+    response_model=TripResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Reabrir viagem rejeitada",
+    description="Só o colaborador dono, e só para viagem `rejeitada`: volta para `aberta` "
+    "(sem `end_date`, `submitted_at` e `decided_*`) para o colaborador corrigir e enviar de novo "
+    "por `PATCH /trips/{id}/close`. O motivo da rejeição (`rejection_reason`) fica na viagem "
+    "até o novo envio. Despesas já aprovadas ou rejeitadas voltam a `registrada` para nova "
+    "análise. A reabertura entra na trilha de auditoria; sem a trilha (`503`), nada muda.",
+    responses={
+        403: {"description": "Admin ou financeiro tentando reabrir viagem de outra pessoa"},
+        404: {"description": "Viagem não existe, é de outro tenant ou de outro colaborador"},
+        409: {"description": "A viagem não está rejeitada"},
+        503: {"description": "Trilha de auditoria indisponível; a viagem não foi reaberta"},
+    },
+)
+async def reopen_trip(
+    trip_id: UUID,
+    user: TenantUser,
+    db: Session,
+    audit: ApprovalAudit,
+) -> TripResponse:
+    trip = await db.scalar(
+        select(Trip)
+        .where(Trip.id == trip_id, Trip.tenant_id == user.tenant_id)
+        .with_for_update()
+    )
+    if trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    if trip.user_id != user.id:
+        if user.role in TRIP_READ_ALL_ROLES:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "Apenas o dono da viagem pode reabri-la"
+            )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    if trip.status != TripStatus.rejeitada:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Apenas viagens rejeitadas podem ser reabertas"
+        )
+
+    before = _trip_audit_snapshot(trip)
+    decided_expenses = (
+        await db.scalars(
+            select(Expense).where(
+                Expense.trip_id == trip.id,
+                Expense.tenant_id == user.tenant_id,
+                Expense.status.in_(("aprovada", "rejeitada")),
+            )
+        )
+    ).all()
+    for expense in decided_expenses:
+        expense.status = "registrada"
+    trip.status = TripStatus.aberta
+    trip.end_date = None
+    trip.submitted_at = None
+    trip.closed_at = None
+    trip.approved_at = None
+    trip.decided_at = None
+    trip.decided_by_user_id = None
+    trip.approval_status = "pendente"
+    await db.flush()
+    await _record_decision(
+        db,
+        audit,
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        resource_type="trip",
+        resource_id=trip.id,
+        action="reabertura",
+        reason=None,
+        antes=before,
+        depois={**_trip_audit_snapshot(trip), "despesas_reabertas": len(decided_expenses)},
+    )
+    await db.commit()
+    await db.refresh(trip)
+    return await _trip_response(db, trip)
+
+
 # =============================================================================
 # S5-08: Aprovação e rejeição
 # =============================================================================
