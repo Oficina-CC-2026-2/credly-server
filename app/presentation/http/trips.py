@@ -83,8 +83,9 @@ from app.presentation.http.trip_schemas import (
 logger = logging.getLogger("credly.notifications")
 
 
-async def session() -> AsyncSession:
-    async with async_session_factory() as s:
+async def session(request: Request) -> AsyncSession:
+    session_maker = getattr(request.app.state, "sessions", None) or async_session_factory
+    async with session_maker() as s:
         yield s
 
 
@@ -747,8 +748,11 @@ async def _apply_trip_decision(
     """Muda o estado e grava a auditoria; o commit fica com quem chama."""
     before = _trip_audit_snapshot(trip)
     trip.status = decision
-    trip.decided_at = datetime.now(timezone.utc)
+    decided_at = datetime.now(timezone.utc)
+    trip.decided_at = decided_at
     trip.approval_status = "aprovada" if decision == TripStatus.aprovada else "rejeitada"
+    if decision == TripStatus.aprovada:
+        trip.approved_at = decided_at
     await db.flush()
     after = _trip_audit_snapshot(trip)
     fields: dict[str, object] = {}

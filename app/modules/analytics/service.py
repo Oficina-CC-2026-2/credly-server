@@ -8,7 +8,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 from uuid import UUID, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -18,11 +18,43 @@ from app.db.postgres.models import (
     ExpenseCategory,
     Tenant,
     Trip,
+    TripStatus,
     User,
 )
 
 TWO_PLACES = Decimal("0.01")
 FORECAST_METHOD = "weighted_moving_average"
+
+
+def _approved_trip_filter():
+    """Select approved trips eligible for spend history and forecasts.
+
+    The approval workflow's source of truth is Trip.status. The second
+    branch keeps the demo/legacy rows created before S5-07/S5-08 migrated to
+    the lifecycle status values; real workflow rows never use encerrada
+    after a decision.
+    """
+    return or_(
+        Trip.status == TripStatus.aprovada,
+        and_(
+            Trip.status == TripStatus.encerrada,
+            Trip.approval_status == "aprovada",
+        ),
+    )
+
+
+def _effective_approval_state(trip: Trip) -> str:
+    """Return the workflow state, with a read-only compatibility fallback."""
+    if trip.status == TripStatus.encerrada:
+        return trip.approval_status
+    return trip.status.value
+
+
+def _approval_timestamps(trip: Trip) -> tuple[datetime | None, datetime | None]:
+    """Return submission and decision instants from the workflow source of truth."""
+    if trip.status == TripStatus.encerrada:
+        return trip.submitted_at or trip.closed_at, trip.decided_at or trip.approved_at
+    return trip.submitted_at, trip.decided_at
 
 
 def _to_decimal(value: Decimal | float | int | str) -> Decimal:
@@ -138,14 +170,14 @@ async def compute_and_save_forecasts_for_tenant(
 
     rows = (
         await session.execute(
-            select(Expense.category_id, Expense.amount, Expense.expense_date, Trip.approval_status)
+            select(Expense.category_id, Expense.amount, Expense.expense_date)
             .join(
                 Trip,
                 (Trip.id == Expense.trip_id) & (Trip.tenant_id == Expense.tenant_id),
             )
             .where(
                 Expense.tenant_id == tenant_id,
-                Trip.approval_status.in_(("aprovada", "pendente")),
+                _approved_trip_filter(),
             )
         )
     ).all()
@@ -162,7 +194,7 @@ async def compute_and_save_forecasts_for_tenant(
     totals_by_cat_month: dict[UUID, dict[date, Decimal]] = defaultdict(
         lambda: defaultdict(lambda: Decimal("0.00"))
     )
-    for cat_id, amount, exp_date, _approval in rows:
+    for cat_id, amount, exp_date in rows:
         m_date = date(exp_date.year, exp_date.month, 1)
         if m_date in window_set:
             totals_by_cat_month[cat_id][m_date] += _to_decimal(amount)
@@ -254,7 +286,7 @@ def compute_and_save_forecasts_sync(
             )
             .where(
                 Expense.tenant_id == t_id,
-                Trip.approval_status.in_(("aprovada", "pendente")),
+                _approved_trip_filter(),
             )
         ).all()
 
@@ -345,7 +377,7 @@ async def get_manager_dashboard(
                 Expense.amount,
                 Expense.expense_date,
                 Expense.trip_id,
-                Trip.approval_status,
+                Trip.status,
             )
             .join(
                 Trip,
@@ -353,7 +385,7 @@ async def get_manager_dashboard(
             )
             .where(
                 Expense.tenant_id == tenant_id,
-                Trip.approval_status.in_(("aprovada", "pendente")),
+                _approved_trip_filter(),
             )
         )
     ).all()
@@ -373,14 +405,16 @@ async def get_manager_dashboard(
         m: {c.id: Decimal("0.00") for c in categories}
         for m in window_months
     }
+    monthly_expense_counts: dict[date, int] = {m: 0 for m in window_months}
 
-    for _exp_id, cat_id, amount, exp_date, _trip_id, _approval in expense_rows:
+    for _exp_id, cat_id, amount, exp_date, _trip_id, _status in expense_rows:
         m_date = date(exp_date.year, exp_date.month, 1)
         if m_date not in window_set:
             continue
         dec_amount = _to_decimal(amount)
         category_totals[cat_id] = category_totals.get(cat_id, Decimal("0.00")) + dec_amount
         category_counts[cat_id] = category_counts.get(cat_id, 0) + 1
+        monthly_expense_counts[m_date] += 1
         monthly_cat_totals[m_date][cat_id] = (
             monthly_cat_totals[m_date].get(cat_id, Decimal("0.00")) + dec_amount
         )
@@ -431,6 +465,7 @@ async def get_manager_dashboard(
                 "month": m_date.strftime("%Y-%m"),
                 "total_amount": month_total.quantize(TWO_PLACES, rounding=ROUND_HALF_UP),
                 "by_category": by_cat_items,
+                "expense_count": monthly_expense_counts[m_date],
             }
         )
 
@@ -466,7 +501,9 @@ async def get_manager_dashboard(
     approved_trips_count = 0
 
     for trip in trips:
-        if trip.approval_status == "aguardando_aprovacao":
+        approval_state = _effective_approval_state(trip)
+        submitted_at, decided_at = _approval_timestamps(trip)
+        if approval_state == "aguardando_aprovacao":
             pending_trips_list.append(
                 {
                     "trip_id": trip.id,
@@ -475,17 +512,17 @@ async def get_manager_dashboard(
                     "origin_city": trip.origin_city,
                     "start_date": trip.start_date,
                     "end_date": trip.end_date,
-                    "closed_at": trip.closed_at,
+                    "closed_at": submitted_at,
                     "total_amount": trip_totals[trip.id].quantize(
                         TWO_PLACES, rounding=ROUND_HALF_UP
                     ),
                     "expense_count": trip_exp_counts[trip.id],
                 }
             )
-        elif trip.approval_status == "aprovada":
+        elif approval_state == "aprovada":
             approved_trips_count += 1
-            if trip.closed_at is not None and trip.approved_at is not None:
-                delta_seconds = (trip.approved_at - trip.closed_at).total_seconds()
+            if submitted_at is not None and decided_at is not None:
+                delta_seconds = (decided_at - submitted_at).total_seconds()
                 if delta_seconds >= 0:
                     approval_durations_hours.append(delta_seconds / 3600.0)
 

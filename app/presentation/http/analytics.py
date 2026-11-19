@@ -100,6 +100,7 @@ class MonthlySpendingItem(BaseModel):
     month: str
     total_amount: Decimal
     by_category: list[MonthlyCategoryAmountItem] = Field(default_factory=list)
+    expense_count: int = 0
 
 
 class PendingApprovalTripItem(BaseModel):
@@ -306,7 +307,7 @@ async def read_manager_dashboard(
         DashboardMonthTotal(
             month=m["month"],
             amount=m["total_amount"],
-            expense_count=sum(1 for _ in m.get("by_category", [])),
+            expense_count=m.get("expense_count", 0),
         )
         for m in data.get("spending_by_month", [])
     ]
