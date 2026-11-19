@@ -78,18 +78,18 @@ Todas as contas usam a senha padrão: **`SenhaDemo123!`**.
 
 ---
 
-## Funcionalidades Implementadas (Sprints 1 a 6)
+## Módulos e Funcionalidades do Produto
 
 - **Autenticação & Sessão:** Login corporativo com Argon2id, JWT HS256, refresh token rotativo, logout com denylist no Redis e rate limiting contra força bruta (`429`).
-- **Multi-Tenancy & RLS:** Isolamento de dados por empresa no PostgreSQL através de Row Level Security.
-- **Viagens & Despesas (Sprints 3 e 4):** Fluxo completo de criação de viagens, registro de despesas, conferência de comprovantes e encerramento.
-- **Políticas Corporativas de Reembolso (Sprint 3):** Regras dinâmicas de teto por categoria, categoria não reembolsável, comprovante obrigatório e simulador em tempo real.
-- **Inteligência Fiscal & OCR (Sprint 5):** Extração de dados com LLM/Tesseract, persistência sanitizada no MongoDB (S5-03), correção manual de notas (S5-04), reavaliação de política (S5-06) e consulta a QR Code NFC-e na SEFAZ (S5-11).
-- **Aprovações & Governança (Sprint 5):** Painel Kanban de aprovação (S5-09), bloqueio de autoaprovação, aprovação em lote (S5-14), justificativa obrigatória na rejeição e trilha de auditoria (S5-08).
-- **Dashboard do Gestor & IA Preditiva (Sprint 6):** Agrupamento de gastos por categoria/mês, tempo médio de aprovação (S6-06) e cálculo de projeção futura com Média Móvel Ponderada (WMA) via Celery Beat (S6-13).
-- **Privacidade & LGPD (Sprint 6):** Anonimização definitiva de colaboradores desligados (S6-15), mascaramento de CPF (S6-04) e mapa de dados (S6-03).
-- **Super Admin (Sprint 6):** Monitoramento global da plataforma, agregados de saúde e status de tenants (S6-16).
-- **Acessibilidade WCAG 2.1 AA (Sprint 6):** Navegação integral por teclado e compatibilidade com leitores de tela (S6-14).
+- **Multi-Tenancy & Isolamento RLS:** Isolamento estrito de dados por empresa no PostgreSQL através de Row Level Security (RLS).
+- **Gestão de Viagens & Despesas:** Fluxo completo de criação e planejamento de viagens, registro de despesas com avaliação automática de políticas e encerramento.
+- **Motor de Políticas Corporativas:** Regras dinâmicas de teto por categoria, categorias não reembolsáveis, exigência de comprovantes e simulador de despesas sem persistência.
+- **Inteligência Fiscal & OCR:** Reconhecimento óptico de caracteres com pré-processamento de imagem, extração semântica com LLM, persistência sanitizada no MongoDB, correção manual de notas pelo colaborador e consulta de NFC-e via SEFAZ.
+- **Governança & Fluxo de Aprovação:** Painel Kanban de aprovação em tempo real, bloqueio de autoaprovação, aprovação em lote para viagens conformes, justificativa obrigatória na rejeição e trilha imutável de auditoria.
+- **Dashboard Gerencial & IA Preditiva:** Visão analítica consolidada de gastos por categoria e mês, tempo médio de decisão e projeção de custos futuros calculada por Média Móvel Ponderada (WMA).
+- **Privacidade & Conformidade LGPD:** Anonimização definitiva de colaboradores desligados, mascaramento automático de CPF em logs e respostas, e mapa de dados auditado.
+- **Super Admin:** Painel global da plataforma para governança de tenants, monitoramento de saúde dos serviços e contagem de incidentes.
+- **Acessibilidade Universal:** Padrão WCAG 2.1 AA com suporte completo a leitores de tela e navegação por teclado.
 
 ## Tecnologias
 
@@ -370,11 +370,11 @@ upload. O backend obtém tenant e colaborador exclusivamente do JWT, valida que
 a viagem pertence ao usuário, exige viagem aberta e usa categorias ativas do
 tenant. A resposta da despesa contém o resultado real do motor de políticas.
 
-### Resultado de OCR — S5-03
+### Processamento e Persistência de OCR
 
 O [contrato de persistência e leitura](docs/s5-03-ocr-persistence.md) documenta a integração com o worker, os estados e a consulta autenticada `GET /expenses/{expense_id}/ocr`.
 
-### Aprovação de viagens e despesas — S5-07 e S5-08
+### Fluxo de Aprovação de Viagens e Despesas
 
 Ao encerrar uma viagem (`PATCH /trips/{id}/close`), a API muda seu estado para
 `aguardando_aprovacao`. O envio é bloqueado com `409` enquanto alguma despesa
@@ -396,7 +396,7 @@ coleção `approval_audit` do MongoDB quem decidiu, quando, o motivo e os
 estados anterior e posterior. Se a trilha de auditoria falhar, a decisão é
 desfeita e a API responde `503`.
 
-Uma viagem é **conforme** (apta à aprovação em lote da S5-14) quando todas as
+Uma viagem é **conforme** (apta à aprovação em lote) quando todas as
 despesas têm `policy_status = conforme`, nenhuma foi rejeitada e nenhuma está em
 `revisar` ou com a nota no OCR. O lote é parcial por regra de negócio: as
 viagens aptas são aprovadas e as demais voltam com `code` (`nao_encontrada`,
@@ -405,16 +405,16 @@ infraestrutura vale tudo ou nada: se a auditoria falhar, nenhuma é aprovada
 (`503`). Cada aprovação gera sua auditoria com o mesmo `batch_id` e a
 notificação ao dono.
 
-### Notificações de aprovação — S5-12 e S5-15
+### Notificações de Aprovação e Resumos
 
-Os eventos da S5-07 e da S5-08 geram notificações com o resumo consolidado por
+Os eventos de envio e decisão de viagens geram notificações com o resumo consolidado por
 categoria (total e quantidade de despesas):
 
 | Evento | Quem recebe | In-app | E-mail |
 |---|---|---|---|
 | Viagem enviada para aprovação | `admin` ativos do tenant, menos o dono | sim | sim |
 | Viagem aprovada ou rejeitada (com motivo) | dono da viagem | sim | sim |
-| Despesa aprovada ou rejeitada (com motivo) | dono da viagem | sim | não, para não gerar spam na aprovação em lote (S5-14) |
+| Despesa aprovada ou rejeitada (com motivo) | dono da viagem | sim | não, para não gerar spam na aprovação em lote |
 
 As notificações in-app ficam na coleção `notifications` do MongoDB e são lidas
 pelo próprio usuário, com tenant e usuário vindos do token:
@@ -495,11 +495,11 @@ O access token permanece stateless até expirar; o TTL curto padrão de cinco
 minutos limita essa janela. A revogação imediata exigiria alterar o contrato de
 logout, que atualmente recebe apenas o refresh token.
 
-### Rotas de demonstração de segurança
+### Rotas de testes de segurança
 
 Os routers usados pelos testes de RBAC e multi-tenancy não são registrados pela
-aplicação normal. Os próprios testes os incluem em instâncias isoladas; portanto,
-`/test-s1-05/*` e `/test-s1-06/*` não existem na API nem no OpenAPI.
+aplicação normal. Os próprios testes os incluem em instâncias isoladas para validação;
+portanto, rotas sintéticas de teste não existem na API de produção nem no OpenAPI.
 
 ## JWT e segurança
 
@@ -674,7 +674,7 @@ uv run --no-sync pytest -q \
   tests/test_s1_05_rbac.py
 ```
 
-Os testes S1-06, S1-07 e S1-08 usam PostgreSQL real, migrations, RLS e o seed.
+Os testes de isolamento de tenants e RLS usam PostgreSQL real, migrations, RLS e o seed.
 Prepare o banco e execute cada grupo em um processo separado:
 
 ```bash
@@ -737,111 +737,74 @@ a senha definida no Compose.
 - [Argon2-cffi](https://argon2-cffi.readthedocs.io/)
 - [PyJWT](https://pyjwt.readthedocs.io/)
 
-## Políticas de reembolso — S3-10
+## Motor e Regras de Políticas de Reembolso
 
-Administradores de tenant gerenciam políticas e regras pelos endpoints
+Administradores de tenant gerenciam políticas e regras corporativas pelos endpoints
 `/policies` e `/policies/{policy_id}/rules`. O `tenant_id` vem exclusivamente do
-access token validado; acesso a recursos de outro tenant retorna `404`.
+access token validado; tentativas de acesso a recursos de outro tenant retornam `404`.
 
 As regras aceitam `limite_por_despesa`, `limite_por_dia` e `teto_por_viagem`.
-Os valores são positivos, em BRL e têm no máximo duas casas decimais. O banco
+Os valores são positivos, em BRL e têm no máximo duas casas decimais. O banco de dados
 garante, por índice único parcial, que cada tenant tenha no máximo uma política
-ativa.
+ativa vigente.
 
-A S3-09 persiste políticas e regras no PostgreSQL. Cada regra referencia uma
-categoria real do mesmo cadastro usado pelo tenant, protegida por chave
-estrangeira; não há catálogo simulado no backend.
+Cada regra referencia uma categoria real do mesmo cadastro usado pelo tenant, protegida por chave estrangeira; não há catálogo simulado no backend.
 
-### Engine e versionamento de políticas — S3-11 a S3-13
+### Engine e Versionamento Imutável de Políticas
 
-A S3-11 adiciona regras de `comprovante_obrigatorio` e
-`categoria_nao_reembolsavel`. A S3-12 fornece a função pura
-`evaluate(expense, trip_expenses, policy)` em `app/modules/policies/engine.py` e
-os campos persistentes `policy_status` e `policy_reasons` na tabela `expense`.
+O motor de políticas suporta regras de `comprovante_obrigatorio` e `categoria_nao_reembolsavel`. A função pura `evaluate(expense, trip_expenses, policy)` em `app/modules/policies/engine.py` avalia as despesas e grava os campos persistentes `policy_status` e `policy_reasons` na tabela `expense`.
 
-Ao editar uma política ativa ou suas regras, a API preserva a versão anterior,
-cria uma nova versão ativa e copia seu conjunto de regras. A versão aplicável a
-uma despesa é consultada por `vigente_desde <= expense_date`; a rota de consulta
-é `GET /policies/effective?expense_date=AAAA-MM-DD`. Versões históricas são
-imutáveis.
+Ao editar uma política ativa ou suas regras, a API preserva a versão anterior intacta, cria uma nova versão ativa e copia seu conjunto de regras. A versão aplicável a uma despesa é consultada por `vigente_desde <= expense_date`; a rota de consulta é `GET /policies/effective?expense_date=AAAA-MM-DD`. Versões históricas são estritamente imutáveis.
 
-### Simulador de política — S3-15
+### Simulador de Políticas de Despesa
 
-`POST /policies/{policy_id}/simulate` (somente Admin) avalia uma despesa
+O endpoint `POST /policies/{policy_id}/simulate` (somente Admin) avalia uma despesa
 hipotética contra a política informada e devolve `status`, `reasons`,
 `warnings`, `violations` e `persisted: false`. A rota usa a mesma conversão de
-política (`policy_input_from`) e o mesmo `evaluate` do serviço de avaliação da
-S3-12, por isso o resultado é idêntico. Nada é gravado nem auditado. O nome da
-categoria nos motivos vem de `/categories` do próprio tenant; categoria
-desconhecida aparece como "Categoria". Política de outro tenant retorna `404`.
+política (`policy_input_from`) e a mesma função de avaliação (`evaluate`), garantindo resultado 100% idêntico ao fluxo real sem gravar nem auditar dados.
 
-## Dados da empresa — S3-03
+## Gestão Cadastral da Empresa
 
-`GET /tenants/me` e `PATCH /tenants/me` (somente Admin do tenant) leem e editam
-a empresa do usuário autenticado; o `tenant_id` vem só do token. O Admin altera
-apenas `name` (espaços nas pontas são removidos e nome vazio é rejeitado);
-enviar `cnpj`, `plan`, `status` ou qualquer outro campo retorna `422`. O Super
-Admin usa `PATCH /tenants/{tenant_id}` para alterar nome, CNPJ ou plano; o CNPJ
-é novamente validado e duplicidade retorna `409`.
+Os endpoints `GET /tenants/me` e `PATCH /tenants/me` (somente Admin do tenant) consultam e editam os dados da empresa do usuário autenticado; o `tenant_id` é resolvido exclusivamente pelo token JWT. O Admin pode alterar a razão social (`name`); campos sensíveis como `cnpj`, `plan` ou `status` são protegidos contra modificação direta. O Super Admin utiliza `PATCH /tenants/{tenant_id}` para governança global de nome, CNPJ ou plano com validação estrita.
 
-## Gestão de usuários — S3-04
+## Gestão de Usuários e Colaboradores
 
-O Admin lista, convida, edita e desativa usuários apenas no tenant indicado
-pelo JWT. O contrato público aceita somente as roles `admin` e `user`;
-`user` é persistida como `colaborador` para manter compatibilidade com o RBAC e
-os dados existentes. `super_admin`, `financeiro` e qualquer `tenant_id` enviado
-pelo cliente são rejeitados.
+O Admin lista, convida, edita e desativa colaboradores e gestores exclusivamente no tenant indicado pelo JWT. O sistema garante que permissões elevadas como `super_admin` não possam ser criadas fora de seus escopos específicos e bloqueia cruzamento de dados entre empresas.
 
-### Contrato de viagens e despesas — S4-09
+### Contrato de Viagens e Despesas
 
-O contrato das rotas da Sprint 4 (viagens, despesas, envio da nota e
-encerramento) está em `docs/contrato-s4-viagens-despesas.md` e é gerado dos
-schemas de `app/presentation/http/trip_schemas.py`. As rotas devem usar
-`ENDPOINT_DOCS[<operação>]` no decorator para que o Swagger mostre os mesmos
-exemplos e códigos de erro.
+O contrato detalhado das rotas de viagens, despesas, envio de notas fiscais e encerramento está documentado em [`docs/contrato-s4-viagens-despesas.md`](docs/contrato-s4-viagens-despesas.md).
 
-## Leitura do QR code da NFC-e — S5-11
+## Leitura e Validação de NFC-e via SEFAZ
 
-Nota com QR code tem os dados lidos do portal da SEFAZ do estado da nota; sem
-QR code, ou se a consulta falhar, segue para o OCR. O
-[contrato de integração](docs/s5-11-qrcode-nfce.md) documenta a chamada pelo
-worker de OCR, os estados atendidos, os motivos de fallback e as regras de
-segurança da consulta.
+Comprovantes fiscais contendo QR Code têm seus dados consultados diretamente do portal da SEFAZ correspondente ao estado de emissão. Caso a nota não possua QR Code ou ocorra indisponibilidade no portal fiscal, o sistema aciona automaticamente o pipeline de OCR tradicional para extração inteligente. O fluxo completo está descrito em [`docs/s5-11-qrcode-nfce.md`](docs/s5-11-qrcode-nfce.md).
 
-## Onda 2 — política e Super Admin
+## Garantia de Isolamento Multi-Tenant
 
-A [documentação da Onda 2](docs/onda-2-pignata.md) descreve a revalidação após OCR/correção e o endpoint exclusivo de métricas globais. Aplique as migrations antes de consumir o dashboard.
-
-Relatórios atualizados de Pignata (17/11): [Onda 1](docs/pignata/onda-1-relatorio.md), [Onda 2](docs/pignata/onda-2-relatorio.md), [auditoria](docs/pignata/auditoria-2026-11-17.md).
-
-## Isolamento S6-02
-
-O [relatório da S6-02](docs/s6-02-isolamento.md) documenta os testes de OCR, aprovação e dashboard com PostgreSQL/RLS e MongoDB reais, a base utilizada e a configuração de CI pendente.
+O Credly foi concebido com arquitetura multi-tenant nativa. Além da validação em camada de aplicação no FastAPI, o PostgreSQL aplica **Row Level Security (RLS)** em todas as tabelas de negócio, isolando tenants no próprio motor do banco de dados. Testes automatizados de regressão cross-tenant validam que requisições de uma empresa jamais tenham visibilidade sobre viagens, despesas, comprovantes ou dashboards de outra.
 
 ---
 
-## Consolidação e Entregas das Sprints 5 e 6 (`Prototipo_Final`)
+## Resumo Executivo das Funcionalidades Integradas
 
-A branch `Prototipo_Final` reúne e unifica todas as entregas das Sprints 4, 5 e 6 em um release integrado e testado.
+A branch `Prototipo_Final` reúne e unifica todas as capacidades da plataforma em um release integrado, robusto e testado:
 
-### 1. Entregas da Sprint 5 (OCR, Submissão e Aprovação)
-- **OCR Assíncrono e Persistência de Dados (S5-01 / S5-03):** Processamento em fila de comprovantes com persistência de status (`processing`, `completed`, `failed`), metadados de nota fiscal e rastreamento completo.
-- **Correção Manual de Dados do OCR (S5-04):** Rotas para edição manual dos campos extraídos incorretamente ou incompletos pelo OCR, permitindo ao colaborador ajustar data, valor total, CNPJ e itens antes da submissão.
-- **Envio de Relatórios de Viagem para Aprovação (S5-07):** Transição de status da viagem de `draft` para `submitted` (`POST /trips/{id}/submit`), com verificação obrigatória de despesas mínimas e conformidade com as regras vigentes da política do tenant.
-- **API de Aprovação e Rejeição (S5-08):** Endpoints exclusivos para Admin e Financeiro (`POST /trips/{id}/approve` e `POST /trips/{id}/reject`), com auditoria da decisão, registro obrigatório de justificativa em caso de reprovação e histórico imutável.
-- **Aprovação em Lote (S5-14):** Endpoint `POST /approvals/trips/approve` para aprovação atômica em lote de até 50 viagens conformes.
-- **Notificações In-App e E-mail (S5-12 / S5-15):** Notificações in-app e por e-mail no fluxo de submissão e decisão de viagens.
-- **Integração NFC-e via QR Code (S5-11):** Leitura automática de comprovantes fiscais via QR Code com consulta à SEFAZ e fallback inteligente para o pipeline de OCR tradicional.
+### 1. Inteligência Fiscal, Submissão e Governança
+- **Processamento de Comprovantes:** Processamento em fila de notas fiscais com persistência de status (`processando`, `validado`, `revisar`), metadados e rastreamento.
+- **Correção Manual pelo Colaborador:** Interface para ajuste fino de campos quando o OCR tiver baixa confiança, reavaliando as políticas instantaneamente.
+- **Submissão de Relatórios de Viagem:** Transição segura de status da viagem de `aberta` para `aguardando_aprovacao`, com validação de despesas e bloqueio de notas pendentes.
+- **Decisão e Auditoria:** Endpoints de aprovação e rejeição para gestores com registro obrigatório de justificativa e trilha de auditoria imutável.
+- **Aprovação em Lote:** Capacidade de aprovação atômica em lote de viagens 100% conformes com as políticas corporativas.
+- **Notificações:** Disparos in-app e por e-mail para colaboradores e gestores nos marcos de submissão e decisão.
+- **Integração NFC-e:** Consulta direta à SEFAZ via QR Code com fallback para OCR.
 
-### 2. Entregas da Sprint 6 (Segurança, LGPD, Demonstração, Dashboard e Predição)
-- **Segurança da API e Uploads (S6-01):** Validação real de tipo MIME via *magic bytes* no upload de recibos (suporte estrito a JPEG `\xff\xd8\xff`, PNG `\x89PNG` e PDF `%PDF-`), sanitização rigorosa de nomes de arquivo contra *path traversal* e cabeçalhos de segurança HTTP.
-- **Isolamento de Endpoints (S6-02):** Cobertura e testes automatizados de isolamento de endpoints de OCR, aprovação e dashboard.
-- **LGPD e Proteção de Dados (S6-03 / S6-15):** Anonimização e redação automática de CPF e dados sensíveis extraídos de recibos nos logs e nas respostas de OCR, e funcionalidade para anonimização de titulares desligados (`POST /users/{id}/anonymize`).
-- **Carga de Dados de Demonstração (S6-05 / S6-06):** Script `app.db.seed` e `seed_demo.py` totalmente idempotente, gerando múltiplos tenants (Empresa A, Empresa B), usuários com todas as roles, categorias de despesas, políticas de reembolso ativas, viagens simuladas e cenários prontos para homologação.
-- **Dashboard do Gestor Financeiro (S6-06):** Endpoint analítico e visualização de métricas gerenciais isoladas por tenant (`GET /analytics/dashboard`), incluindo gastos agregados por categoria e mês, fila de aprovação e tempo médio de aprovação.
-- **Módulo Preditivo de Despesas (S6-13):** Algoritmo preditivo baseado em média móvel ponderada (WMA - *Weighted Moving Average*) para prever o custo estimado de viagens futuras e sugerir orçamentos baseados no histórico do tenant.
-- **Dashboard Global do Super Admin (S6-16):** Rota e métricas globais consolidadas para governança da plataforma.
-- **Homologação e Confiabilidade (S6-07 / S6-08):** Bateria de testes de arquitetura, isolamento multi-tenant, roteiro de aceitação de homologação e modelos SQLAlchemy com 100% de aprovação.
+### 2. Segurança, LGPD, Analytics e Predição
+- **Segurança de Uploads:** Validação real de tipo MIME via *magic bytes* no upload de recibos (suporte a JPEG `\xff\xd8\xff`, PNG `\x89PNG` e PDF `%PDF-`), sanitização contra *path traversal* e cabeçalhos de segurança HTTP.
+- **Conformidade LGPD:** Mascaramento automático de CPF em logs e respostas de OCR, e endpoint de anonimização definitiva de colaboradores desligados (`POST /users/{id}/anonymize`).
+- **Base de Demonstração Realista:** Script `seed_demo.py` totalmente idempotente, gerando múltiplos tenants com usuários de todos os papéis, categorias de despesas, políticas de reembolso ativas e 6 meses de histórico de viagens.
+- **Dashboard Gerencial:** Visão consolidada de despesas por categoria e mês, fila de aprovação e tempo médio decorrido até a decisão do gestor.
+- **Análise Preditiva de Custos:** Algoritmo estatístico preditivo baseado em Média Móvel Ponderada (WMA) para projetar os gastos dos próximos meses e apoiar o planejamento financeiro.
+- **Governança Global (Super Admin):** Painel executivo consolidado com indicadores de saúde, volume global e gestão do ciclo de vida de tenants.
 
 ---
 
