@@ -58,6 +58,7 @@ from app.presentation.http.notifications import get_approval_notifier
 from app.presentation.http.trip_schemas import (
     ENDPOINT_DOCS,
     CategoryTotal,
+    DecidedBy,
     ExpenseCreate,
     ExpenseOcrCorrectionInput,
     ExpenseOcrResponse,
@@ -136,6 +137,13 @@ def _trip_audit_snapshot(trip: Trip) -> dict[str, object]:
         "status": trip.status.value,
         "end_date": trip.end_date,
     }
+
+
+def _clear_previous_decision(trip: Trip) -> None:
+    """Novo envio para aprovação: a decisão anterior (de uma rejeição reaberta) deixa de valer."""
+    trip.rejection_reason = None
+    trip.decided_at = None
+    trip.decided_by_user_id = None
 
 
 _OCR_IN_PROGRESS = frozenset({ReceiptOcrStatus.pendente, ReceiptOcrStatus.processando})
@@ -268,6 +276,39 @@ async def _approver_name(db: AsyncSession, user: AuthenticatedUser) -> str:
     return approver.name if approver is not None else "o gestor"
 
 
+async def _deciders(db: AsyncSession, trips: list[Trip]) -> dict[UUID, DecidedBy]:
+    """Nome de quem decidiu cada viagem, em uma consulta só (sempre dentro do tenant da viagem)."""
+    wanted: dict[UUID, set[UUID]] = {}
+    for trip in trips:
+        if trip.decided_by_user_id is not None:
+            wanted.setdefault(trip.tenant_id, set()).add(trip.decided_by_user_id)
+    found: dict[UUID, DecidedBy] = {}
+    for tenant_id, user_ids in wanted.items():
+        rows = await db.execute(
+            select(User.id, User.name).where(User.tenant_id == tenant_id, User.id.in_(user_ids))
+        )
+        found.update({uid: DecidedBy(id=uid, name=name) for uid, name in rows.all()})
+    return found
+
+
+def _with_decider(trip: Trip, deciders: dict[UUID, DecidedBy]) -> dict[str, DecidedBy | None]:
+    if trip.decided_by_user_id is None:
+        return {"decided_by": None}
+    fallback = DecidedBy(id=trip.decided_by_user_id, name="Usuário removido")
+    return {"decided_by": deciders.get(trip.decided_by_user_id, fallback)}
+
+
+async def _trip_responses(db: AsyncSession, trips: list[Trip]) -> list[TripResponse]:
+    deciders = await _deciders(db, trips)
+    return [
+        TripResponse.model_validate(t).model_copy(update=_with_decider(t, deciders)) for t in trips
+    ]
+
+
+async def _trip_response(db: AsyncSession, trip: Trip) -> TripResponse:
+    return (await _trip_responses(db, [trip]))[0]
+
+
 # =============================================================================
 # S4-02: Viagens
 # =============================================================================
@@ -316,7 +357,7 @@ async def list_trips(
     trips = (await db.scalars(query)).all()
 
     return TripListResponse(
-        items=[TripResponse.model_validate(t) for t in trips],
+        items=await _trip_responses(db, list(trips)),
         page=page,
         page_size=page_size,
         total=total,
@@ -365,6 +406,10 @@ async def get_trip(
         end_date=trip.end_date,
         status=trip.status,
         created_at=trip.created_at,
+        rejection_reason=trip.rejection_reason,
+        submitted_at=trip.submitted_at,
+        decided_at=trip.decided_at,
+        **_with_decider(trip, await _deciders(db, [trip])),
         expenses=[_to_expense_response(e) for e in expenses],
         totals_by_category=totals_by_cat,
         total=total_amount,
@@ -539,6 +584,7 @@ async def close_trip(
             "Existem despesas em processamento ou revisão",
         )
 
+    _clear_previous_decision(trip)
     now = datetime.now(timezone.utc)
     trip.status = TripStatus.aguardando_aprovacao
     trip.end_date = end_date
@@ -580,6 +626,10 @@ async def close_trip(
         end_date=trip.end_date,
         status=trip.status,
         created_at=trip.created_at,
+        rejection_reason=trip.rejection_reason,
+        submitted_at=trip.submitted_at,
+        decided_at=trip.decided_at,
+        decided_by=None,
         summary=summary,
     )
 
@@ -754,6 +804,8 @@ async def _apply_trip_decision(
     trip.decided_at = datetime.now(timezone.utc)
     trip.approval_status = "aprovada" if decision == TripStatus.aprovada else "rejeitada"
     await db.flush()
+    trip.decided_by_user_id = user.id
+    trip.rejection_reason = reason if decision == TripStatus.rejeitada else None
     after = _trip_audit_snapshot(trip)
     fields: dict[str, object] = {}
     if batch_id is not None:
@@ -796,7 +848,7 @@ async def _decide_trip(
             reason=reason,
             decided_by=await _approver_name(db, user),
         )
-    return TripResponse.model_validate(trip)
+    return await _trip_response(db, trip)
 
 
 @router.post(
@@ -890,7 +942,7 @@ async def approve_trips_batch(
 
     return BatchApprovalResponse(
         batch_id=batch_id,
-        approved=[TripResponse.model_validate(trip) for trip in approved],
+        approved=await _trip_responses(db, approved),
         skipped=skipped,
     )
 

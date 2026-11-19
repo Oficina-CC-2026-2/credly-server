@@ -45,6 +45,13 @@ class TripCreate(BaseModel):
     start_date: date
 
 
+class DecidedBy(BaseModel):
+    """Quem aprovou ou rejeitou a viagem."""
+
+    id: UUID
+    name: str
+
+
 class TripResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
         "id": TRIP_ID,
@@ -55,6 +62,10 @@ class TripResponse(BaseModel):
         "end_date": None,
         "status": "aberta",
         "created_at": "2026-10-20T09:12:00-03:00",
+        "rejection_reason": None,
+        "submitted_at": None,
+        "decided_at": None,
+        "decided_by": None,
     }]})
 
     id: UUID
@@ -65,6 +76,20 @@ class TripResponse(BaseModel):
     end_date: date | None
     status: TripStatus
     created_at: datetime
+    rejection_reason: str | None = Field(
+        default=None,
+        description="Motivo informado na rejeição. Fica na viagem reaberta até um novo envio.",
+    )
+    submitted_at: datetime | None = Field(
+        default=None, description="Quando a viagem foi enviada para aprovação."
+    )
+    decided_at: datetime | None = Field(
+        default=None, description="Quando foi aprovada ou rejeitada; null enquanto aberta ou pendente."
+    )
+    decided_by: DecidedBy | None = Field(
+        default=None,
+        description="Gestor que decidiu. Viagens decididas antes desta versão ficam com null.",
+    )
 
 
 class TripListResponse(BaseModel):
