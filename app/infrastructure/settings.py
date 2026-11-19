@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = "http://localhost:8081,http://127.0.0.1:8081"
     security_hsts_enabled: bool = False
     seed_password: SecretStr = SecretStr("123456")
+    # Libera os seeds de demonstração num ambiente marcado como produção (só a homologação).
+    allow_demo_seed: bool = False
 
     @property
     def password_reset_url(self) -> str:

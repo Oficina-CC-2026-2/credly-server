@@ -185,6 +185,8 @@ services:
       <<: *api-environment
       CREDLY_SEED_PASSWORD: ${CREDLY_SEED_PASSWORD:?Configure CREDLY_SEED_PASSWORD}
       CREDLY_SEED_DEMO_PASSWORD: ${CREDLY_SEED_PASSWORD}
+      # Este ambiente é marcado como produção: seed_demo e seed_notifications só rodam com 1.
+      CREDLY_ALLOW_DEMO_SEED: ${CREDLY_ALLOW_DEMO_SEED:-0}
     networks: [data]
     depends_on:
       migrate:
