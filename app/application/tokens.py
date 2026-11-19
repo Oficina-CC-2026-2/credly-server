@@ -61,4 +61,6 @@ class AuthenticateToken:
             id=UUID(claims["sub"]),
             tenant_id=UUID(claims["tenant_id"]) if claims["tenant_id"] is not None else None,
             role=claims["role"],
+            # Tokens emitidos antes da coluna `token_version` não têm "tv": valem como 0.
+            token_version=claims.get("tv", 0),
         )

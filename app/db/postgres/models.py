@@ -207,6 +207,12 @@ class User(Base):
     pix_key_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
 
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # Sobe a cada evento que invalida as sessões (troca de senha, desativação,
+    # mudança de papel, anonimização). Vai nos tokens (claim "tv"); token com
+    # versão diferente da gravada aqui é recusado.
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

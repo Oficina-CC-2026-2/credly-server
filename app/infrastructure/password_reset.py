@@ -102,6 +102,8 @@ class SqlAlchemyPasswordResetRepository:
             await self.session.rollback()
             return False
         user.hashed_password = await asyncio.to_thread(hash_password, new_password)
+        # Quem roubou a sessão não a mantém: tokens emitidos antes da troca deixam de valer.
+        user.token_version = (user.token_version or 0) + 1
         await self.session.execute(
             update(PasswordResetToken)
             .where(PasswordResetToken.tenant_id == token.tenant_id,

@@ -1,10 +1,11 @@
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from uuid import UUID
 
-from app.core.object_storage import InvalidReceiptUpload, S3ReceiptStorage
+from app.core.object_storage import InvalidReceiptUpload, ReceiptStorageError, S3ReceiptStorage
 from app.domain.auth import AuthenticatedUser
 from app.presentation.http.auth import ErrorResponse
 from app.presentation.http.dependencies import get_current_user
@@ -124,11 +125,15 @@ async def create_receipt_upload(
     "/read",
     response_model=ReceiptReadResponse,
     summary="Gerar URL de leitura da nota",
-    description="A chave vai no corpo, nunca na URL. Chave de outro tenant devolve 404.",
+    description="A chave vai no corpo, nunca na URL. Chave de outro tenant, ou de objeto que não "
+    "existe no armazenamento (nunca enviado ou já apagado com a despesa), devolve 404.",
     responses={
         401: UNAUTHORIZED,
         403: _error("Usuário sem tenant (Super Admin).", "Usuário sem tenant"),
-        404: _error("A chave não pertence ao tenant do token.", "Nota não encontrada"),
+        404: _error(
+            "A chave não pertence ao tenant do token ou o objeto não existe.", "Nota não encontrada"
+        ),
+        503: _error("Armazenamento de notas indisponível.", "Armazenamento de notas indisponível"),
     },
 )
 async def create_receipt_read_url(
@@ -140,6 +145,17 @@ async def create_receipt_read_url(
         result = receipt_storage.create_receipt_read_url(tenant_id(user), body.object_key)
     except InvalidReceiptUpload:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Nota não encontrada") from None
+    # Só entrega URL de objeto que existe (apagado com a despesa, ou nunca enviado).
+    try:
+        exists = await asyncio.to_thread(
+            receipt_storage.receipt_exists, tenant_id(user), body.object_key
+        )
+    except ReceiptStorageError:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Armazenamento de notas indisponível"
+        ) from None
+    if not exists:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Nota não encontrada")
     return ReceiptReadResponse(
         read_url=result.url, object_key=result.object_key, expires_in=result.expires_in
     )

@@ -137,7 +137,8 @@ def test_development_bucket_is_initialized_without_anonymous_access() -> None:
 
 
 @pytest.mark.anyio
-async def test_http_upload_and_read_contracts_use_authenticated_tenant() -> None:
+async def test_http_upload_and_read_contracts_use_authenticated_tenant(monkeypatch) -> None:
+    monkeypatch.setattr(S3ReceiptStorage, "receipt_exists", lambda *args, **kwargs: True)
     app = create_app(Settings(jwt_secret=SECRET, database_url=None, _env_file=None))
 
     async def collaborator() -> AuthenticatedUser:

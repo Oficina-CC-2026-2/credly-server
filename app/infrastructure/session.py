@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.application.auth import AuthUnavailable
+from app.application.session import SessionState
 from app.domain.auth import AuthUser
 from app.db.postgres.models import Tenant, User
 
@@ -49,6 +50,51 @@ class RedisTokenDenylist:
             return bool(await self._redis.exists(f"{self._PREFIX}{jti}"))
         except RedisError:
             raise AuthUnavailable() from None
+
+
+class SqlAlchemyUserSessionRepository:
+    """Estado de sessão do usuário: uma consulta por PK, com o tenant em `outerjoin`."""
+
+    def __init__(self, sessions: async_sessionmaker):
+        self._sessions = sessions
+
+    async def find_state(self, user_id: UUID, tenant_id: UUID | None) -> SessionState | None:
+        # Import tardio: tenant_context importa presentation.http.dependencies.
+        from app.core.middleware.tenant_context import super_admin_context, tenant_context
+
+        query = (
+            select(User.tenant_id, User.role, User.is_active, User.token_version, Tenant.status)
+            .select_from(User)
+            .outerjoin(Tenant, Tenant.id == User.tenant_id)
+            .where(User.id == user_id)
+        )
+        # Usuário de tenant lê a própria linha pela policy RLS; super admin (sem
+        # tenant) só lê com o bypass explícito, válido apenas dentro desta consulta.
+        tenant_token = tenant_context.set(str(tenant_id)) if tenant_id is not None else None
+        super_token = super_admin_context.set(True) if tenant_id is None else None
+        if tenant_id is None:
+            query = query.execution_options(credly_rls_bypass=True)
+        try:
+            async with self._sessions() as session:
+                row = (await session.execute(query)).one_or_none()
+        except (SQLAlchemyError, OSError, TimeoutError):
+            raise AuthUnavailable() from None
+        finally:
+            if tenant_token is not None:
+                tenant_context.reset(tenant_token)
+            if super_token is not None:
+                super_admin_context.reset(super_token)
+        if row is None or row.tenant_id != tenant_id:
+            return None
+        role = row.role.value if hasattr(row.role, "value") else str(row.role)
+        return SessionState(
+            user_id=user_id,
+            tenant_id=row.tenant_id,
+            role=role,
+            is_active=bool(row.is_active),
+            token_version=row.token_version or 0,
+            tenant_status=row.status,
+        )
 
 
 class SqlAlchemyUserByIdRepository:

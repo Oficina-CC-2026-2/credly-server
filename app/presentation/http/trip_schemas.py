@@ -17,9 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from app.db.postgres.models import ReceiptOcrStatus, TripStatus
 from app.modules.expenses.ocr import OcrExtraction
 from app.presentation.http.auth import ErrorResponse
+from app.presentation.http.money import Money
 
 
-Money = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
 City = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
 ObjectKey = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 PolicyStatus = Literal["conforme", "alerta", "violacao"]
@@ -477,13 +477,19 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     "close_trip": {
         "summary": "Encerrar viagem",
         "description": "Envia a viagem para `aguardando_aprovacao`, grava end_date e salva "
-        "o resumo consolidado. Despesas em processamento ou revisão impedem o envio.",
+        "o resumo consolidado. Viagem sem despesas e despesas em processamento ou revisão "
+        "impedem o envio (`409`). Só o colaborador dono da viagem a encerra.",
         "response_model": TripCloseResponse,
         "responses": {
             401: UNAUTHORIZED,
             403: TENANT_SUSPENDED,
             404: TRIP_NOT_FOUND,
-            409: TRIP_CLOSED,
+            409: _error(
+                "A viagem já foi encerrada, não tem despesas (\"Viagem sem despesas não pode "
+                "ser enviada para aprovação\"), tem despesa rejeitada ou tem despesas em "
+                "processamento ou revisão.",
+                "Viagem encerrada",
+            ),
             422: VALIDATION,
         },
     },

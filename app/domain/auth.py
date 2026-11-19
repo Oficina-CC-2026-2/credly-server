@@ -9,6 +9,7 @@ class AuthUser:
     role: str
     is_active: bool
     password_hash: str = field(repr=False)
+    token_version: int = 0
 
 
 @dataclass(frozen=True)
@@ -17,3 +18,4 @@ class AuthenticatedUser:
     id: UUID
     tenant_id: UUID | None
     role: str
+    token_version: int = 0
