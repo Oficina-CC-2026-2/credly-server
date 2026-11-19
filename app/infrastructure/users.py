@@ -16,6 +16,11 @@ from app.db.postgres.models import Invitation, InvitationStatus, User, UserRole
 from app.infrastructure.security import hash_password
 
 
+def _revoke_sessions(user: User) -> None:
+    """Invalida access e refresh tokens já emitidos para o usuário (ver User.token_version)."""
+    user.token_version = (user.token_version or 0) + 1
+
+
 class SqlAlchemyUserManagementRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -48,6 +53,8 @@ class SqlAlchemyUserManagementRepository:
     async def update(self, tenant_id: UUID, user_id: UUID, changes: dict) -> User:
         user = await self._locked(tenant_id, user_id)
         for field, value in changes.items():
+            if field == "role" and UserRole(value) != user.role:
+                _revoke_sessions(user)  # o papel vai nas claims: tokens antigos deixam de valer
             setattr(user, field, UserRole(value) if field == "role" else value)
         await self.session.commit()
         await self.session.refresh(user)
@@ -56,6 +63,7 @@ class SqlAlchemyUserManagementRepository:
     async def deactivate(self, tenant_id: UUID, user_id: UUID) -> User:
         user = await self._locked(tenant_id, user_id)
         user.is_active = False
+        _revoke_sessions(user)
         await self.session.commit()
         await self.session.refresh(user)
         return user
@@ -84,6 +92,7 @@ class SqlAlchemyUserManagementRepository:
         user.manager_id = None
         # Senha aleatória descartada: a conta não volta a ser acessível.
         user.hashed_password = hash_password(secrets.token_urlsafe(32))
+        _revoke_sessions(user)
 
         # Convites guardam e-mail e nome do titular.
         result = await self.session.execute(

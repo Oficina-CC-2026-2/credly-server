@@ -186,7 +186,9 @@ def client(case, role=None, user_id=None, tenant_id=None, *, session_factory=Non
     secret = "synthetic-test-secret-used-only-by-s5-03"
     settings = get_settings().model_copy(update={"jwt_secret": SecretStr(secret)})
     app = create_app(settings)
-    app.state.sessions = case.initial_data
+    # Estes tokens usam atores sintéticos (ids e papéis que não existem no banco), então a
+    # conferência do usuário no banco fica de fora; ela é testada em test_session_revocation.py.
+    app.state.sessions = None
     headers = {}
     if role is not None:
         user = AuthUser(

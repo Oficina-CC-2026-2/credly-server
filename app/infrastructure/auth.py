@@ -28,7 +28,8 @@ class SqlAlchemyUserRepository:
                 user = users[0]
                 role = user.role.value if hasattr(user.role, "value") else str(user.role)
                 return AuthUser(id=user.id, tenant_id=user.tenant_id, role=role,
-                                is_active=user.is_active, password_hash=user.hashed_password)
+                                is_active=user.is_active, password_hash=user.hashed_password,
+                                token_version=user.token_version or 0)
         except (SQLAlchemyError, OSError, TimeoutError):
             raise AuthUnavailable() from None
 

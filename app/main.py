@@ -14,7 +14,9 @@ from app.application.session import GetMe, Logout, RefreshSession
 from app.infrastructure.tokens import TokenService
 from app.infrastructure.auth import Argon2PasswordVerifier, SqlAlchemyUserRepository
 from app.infrastructure.rate_limit import LoginRateLimiter
-from app.infrastructure.session import RedisTokenDenylist, SqlAlchemyUserByIdRepository
+from app.infrastructure.session import (
+    RedisTokenDenylist, SqlAlchemyUserByIdRepository, SqlAlchemyUserSessionRepository,
+)
 from app.presentation.http.auth import router as auth_router
 from app.presentation.http.password_reset import router as password_reset_router
 from app.presentation.http.policies import router as policies_router
@@ -196,7 +198,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         denylist = _DevSqliteTokenDenylist(redis) if is_dev_sqlite else RedisTokenDenylist(redis)
         application.state.refresh_use_case = (
-            RefreshSession(token_service, denylist) if token_service else None
+            RefreshSession(token_service, denylist,
+                           SqlAlchemyUserSessionRepository(application.state.sessions))
+            if token_service and application.state.sessions else None
         )
         application.state.logout_use_case = (
             Logout(token_service, denylist) if token_service else None
