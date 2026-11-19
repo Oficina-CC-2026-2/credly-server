@@ -7,6 +7,7 @@ import hmac
 import re
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
+import urllib.error
 import urllib.request
 from uuid import UUID, uuid4
 
@@ -32,8 +33,32 @@ class PresignedRequest:
     headers: dict[str, str]
 
 
+class ReceiptStorageError(RuntimeError):
+    """Falha ao falar com o armazenamento (rede, 5xx, credenciais); nunca carrega URL ou chave."""
+
+
+def _validated_endpoint(endpoint: str):
+    parsed = urlsplit(endpoint.rstrip("/"))
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Invalid object storage endpoint")
+    return parsed
+
+
 class S3ReceiptStorage:
-    """Create SigV4 URLs without proxying private receipt bytes through the API."""
+    """Create SigV4 URLs without proxying private receipt bytes through the API.
+
+    ``endpoint`` é o endereço que o navegador/app enxerga (vai nas URLs pré-assinadas).
+    ``internal_endpoint`` é o endereço que o próprio servidor enxerga (ex.: ``minio:9000``
+    dentro do compose) e é usado nas chamadas feitas pela API: conferir e apagar objetos.
+    """
 
     def __init__(
         self,
@@ -45,18 +70,10 @@ class S3ReceiptStorage:
         region: str = "us-east-1",
         expires_in: int = 300,
         max_size_bytes: int = 10 * 1024 * 1024,
+        internal_endpoint: str | None = None,
     ) -> None:
-        parsed = urlsplit(endpoint.rstrip("/"))
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.netloc
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.path not in {"", "/"}
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("Invalid object storage endpoint")
+        parsed = _validated_endpoint(endpoint)
+        internal = _validated_endpoint(internal_endpoint) if internal_endpoint else parsed
         if not access_key or not secret_key or not bucket:
             raise ValueError("Object storage credentials and bucket are required")
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
@@ -67,6 +84,8 @@ class S3ReceiptStorage:
             raise ValueError("Receipt maximum size must be positive")
         self.endpoint = endpoint.rstrip("/")
         self.host = parsed.netloc
+        self.internal_endpoint = (internal_endpoint or endpoint).rstrip("/")
+        self.internal_host = internal.netloc
         self.access_key = access_key
         self.secret_key = secret_key
         self.bucket = bucket
@@ -113,6 +132,42 @@ class S3ReceiptStorage:
             expires_in=self.expires_in,
             headers={},
         )
+
+    def _check_own_key(self, tenant_id: UUID, object_key: str) -> None:
+        if not object_key.startswith(f"{tenant_id}/receipts/") or ".." in object_key:
+            raise InvalidReceiptUpload("Chave de nota inválida para este tenant")
+
+    def _internal_request(
+        self, method: str, object_key: str, timeout: float, *, ok_statuses: tuple[int, ...]
+    ) -> int:
+        """Chamada assinada do servidor ao armazenamento; devolve o status HTTP.
+
+        Só 2xx e os ``ok_statuses`` (ex.: 404 numa conferência) voltam como status; o
+        resto vira ReceiptStorageError sem URL nem chave na mensagem.
+        """
+        url = self._presign(method, object_key, internal=True)
+        request = urllib.request.Request(url, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.status
+        except urllib.error.HTTPError as exc:
+            if exc.code in ok_statuses:
+                return exc.code
+            raise ReceiptStorageError(f"Armazenamento respondeu {exc.code} a {method}") from None
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            raise ReceiptStorageError(
+                f"Armazenamento indisponível ({type(exc).__name__}) em {method}"
+            ) from None
+
+    def receipt_exists(self, tenant_id: UUID, object_key: str, timeout: float = 5.0) -> bool:
+        """HEAD no objeto: True se existe, False se não; ReceiptStorageError se o storage falhar."""
+        self._check_own_key(tenant_id, object_key)
+        return self._internal_request("HEAD", object_key, timeout, ok_statuses=(404,)) != 404
+
+    def delete_receipt(self, tenant_id: UUID, object_key: str, timeout: float = 10.0) -> None:
+        """Apaga o objeto. Objeto já ausente conta como apagado (DELETE é idempotente)."""
+        self._check_own_key(tenant_id, object_key)
+        self._internal_request("DELETE", object_key, timeout, ok_statuses=(404,))
 
     def download_receipt(self, tenant_id: UUID, object_key: str, timeout: float = 10.0) -> bytes:
         expected_prefix = f"{tenant_id}/receipts/"
@@ -176,12 +231,16 @@ class S3ReceiptStorage:
         *,
         headers: dict[str, str] | None = None,
         now: datetime | None = None,
+        internal: bool = False,
     ) -> str:
+        endpoint, host = (
+            (self.internal_endpoint, self.internal_host) if internal else (self.endpoint, self.host)
+        )
         instant = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         date_stamp = instant.strftime("%Y%m%d")
         amz_date = instant.strftime("%Y%m%dT%H%M%SZ")
         scope = f"{date_stamp}/{self.region}/s3/aws4_request"
-        signed = {"host": self.host, **(headers or {})}
+        signed = {"host": host, **(headers or {})}
         signed_headers = ";".join(sorted(signed))
         canonical_headers = "".join(
             f"{name}:{' '.join(value.strip().split())}\n"
@@ -210,7 +269,7 @@ class S3ReceiptStorage:
         signature = hmac.new(
             self._signing_key(date_stamp), string_to_sign.encode(), hashlib.sha256
         ).hexdigest()
-        return f"{self.endpoint}{canonical_uri}?{canonical_query}&X-Amz-Signature={signature}"
+        return f"{endpoint}{canonical_uri}?{canonical_query}&X-Amz-Signature={signature}"
 
     def _signing_key(self, date_stamp: str) -> bytes:
         date_key = hmac.new(f"AWS4{self.secret_key}".encode(), date_stamp.encode(), hashlib.sha256).digest()

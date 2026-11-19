@@ -1,4 +1,5 @@
 """Endpoints do épico Viagens & Despesas (S4-02, S4-04, S4-05, S4-06, S4-07)."""
+import asyncio
 import logging
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -14,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
+from app.application.approval_audit import RecordingAudit
 from app.application.notifications import (
     ApprovalNotifier,
     CategoryLine,
@@ -58,6 +60,7 @@ from app.presentation.http.notifications import get_approval_notifier
 from app.presentation.http.trip_schemas import (
     ENDPOINT_DOCS,
     CategoryTotal,
+    DecidedBy,
     ExpenseCreate,
     ExpenseOcrCorrectionInput,
     ExpenseOcrResponse,
@@ -83,8 +86,12 @@ from app.presentation.http.trip_schemas import (
 logger = logging.getLogger("credly.notifications")
 
 
-async def session() -> AsyncSession:
-    async with async_session_factory() as s:
+async def session(request: Request) -> AsyncSession:
+    # Sessão com RLS: o engine de app.db.session faz SET ROLE api_user e injeta app.current_tenant
+    # no checkout. `app.state.sessions` (engine do lifespan, dono do schema) ignora o RLS e nunca
+    # entra aqui; os testes injetam outro factory em `app.state.tenant_sessions`.
+    session_maker = getattr(request.app.state, "tenant_sessions", None) or async_session_factory
+    async with session_maker() as s:
         yield s
 
 
@@ -116,6 +123,14 @@ def get_approval_audit_collection_dep() -> ApprovalAuditCollection:
     return get_approval_audit_collection()
 
 
+# Papéis que leem as viagens de todo o tenant (GET /trips e GET /trips/{id}). `financeiro`
+# só lê: decidir (aprovar/rejeitar) continua exclusivo de `admin` (Approver).
+TRIP_READ_ALL_ROLES = ("admin", "financeiro", "super_admin")
+DEFAULT_TRIP_LIMIT = 50
+# Teto de paginação: um OFFSET acima de int64 estoura no driver (500) em vez de virar 422.
+MAX_OFFSET = 1_000_000
+MAX_PAGE = 100_000
+
 Approver = Annotated[AuthenticatedUser, Depends(require_approver)]
 Notifier = Annotated[ApprovalNotifier, Depends(get_approval_notifier)]
 ApprovalAudit = Annotated[
@@ -134,6 +149,13 @@ def _trip_audit_snapshot(trip: Trip) -> dict[str, object]:
     }
 
 
+def _clear_previous_decision(trip: Trip) -> None:
+    """Novo envio para aprovação: a decisão anterior (de uma rejeição reaberta) deixa de valer."""
+    trip.rejection_reason = None
+    trip.decided_at = None
+    trip.decided_by_user_id = None
+
+
 _OCR_IN_PROGRESS = frozenset({ReceiptOcrStatus.pendente, ReceiptOcrStatus.processando})
 
 
@@ -147,6 +169,19 @@ def _blocks_submission(expense: Expense) -> bool:
         return True
     receipt = expense.__dict__.get("receipt")
     return receipt is not None and receipt.ocr_status in _OCR_IN_PROGRESS
+
+
+def _owner_write_error(user: AuthenticatedUser, owner_id: UUID, action: str) -> None:
+    if owner_id == user.id:
+        return
+    if user.role in TRIP_READ_ALL_ROLES:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"Apenas o dono da viagem pode {action}",
+        )
+    raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+
 def _expense_audit_snapshot(expense: Expense) -> dict[str, object]:
     return {
         "id": expense.id,
@@ -264,6 +299,39 @@ async def _approver_name(db: AsyncSession, user: AuthenticatedUser) -> str:
     return approver.name if approver is not None else "o gestor"
 
 
+async def _deciders(db: AsyncSession, trips: list[Trip]) -> dict[UUID, DecidedBy]:
+    """Nome de quem decidiu cada viagem, em uma consulta só (sempre dentro do tenant da viagem)."""
+    wanted: dict[UUID, set[UUID]] = {}
+    for trip in trips:
+        if trip.decided_by_user_id is not None:
+            wanted.setdefault(trip.tenant_id, set()).add(trip.decided_by_user_id)
+    found: dict[UUID, DecidedBy] = {}
+    for tenant_id, user_ids in wanted.items():
+        rows = await db.execute(
+            select(User.id, User.name).where(User.tenant_id == tenant_id, User.id.in_(user_ids))
+        )
+        found.update({uid: DecidedBy(id=uid, name=name) for uid, name in rows.all()})
+    return found
+
+
+def _with_decider(trip: Trip, deciders: dict[UUID, DecidedBy]) -> dict[str, DecidedBy | None]:
+    if trip.decided_by_user_id is None:
+        return {"decided_by": None}
+    fallback = DecidedBy(id=trip.decided_by_user_id, name="Usuário removido")
+    return {"decided_by": deciders.get(trip.decided_by_user_id, fallback)}
+
+
+async def _trip_responses(db: AsyncSession, trips: list[Trip]) -> list[TripResponse]:
+    deciders = await _deciders(db, trips)
+    return [
+        TripResponse.model_validate(t).model_copy(update=_with_decider(t, deciders)) for t in trips
+    ]
+
+
+async def _trip_response(db: AsyncSession, trip: Trip) -> TripResponse:
+    return (await _trip_responses(db, [trip]))[0]
+
+
 # =============================================================================
 # S4-02: Viagens
 # =============================================================================
@@ -293,26 +361,53 @@ async def create_trip(
 async def list_trips(
     user: TenantUser,
     db: Session,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     page_size: int = Query(20, ge=1, le=100),
+    status_filter: TripStatus | None = Query(None, alias="status"),
+    from_date: date | None = Query(None, alias="from"),
+    to_date: date | None = Query(None, alias="to"),
+    user_id: UUID | None = Query(None),
+    limit: int | None = Query(None, ge=1, le=200),
+    offset: int | None = Query(None, ge=0, le=MAX_OFFSET),
 ) -> TripListResponse:
+    if from_date is not None and to_date is not None and from_date > to_date:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "`from` deve ser anterior ou igual a `to`"
+        )
     base_filter = [Trip.tenant_id == user.tenant_id]
-    if user.role not in ("admin", "super_admin"):
+    if user.role not in TRIP_READ_ALL_ROLES:
         base_filter.append(Trip.user_id == user.id)
+    if status_filter is not None:
+        base_filter.append(Trip.status == status_filter)
+    if from_date is not None:
+        base_filter.append(Trip.start_date >= from_date)
+    if to_date is not None:
+        base_filter.append(Trip.start_date <= to_date)
+    if user_id is not None:
+        base_filter.append(Trip.user_id == user_id)
+
+    # `limit`/`offset` (janela) têm prioridade sobre `page`/`page_size`; a resposta
+    # mantém o mesmo formato, com `page` derivada da janela.
+    if limit is not None or offset is not None:
+        window_size = limit if limit is not None else DEFAULT_TRIP_LIMIT
+        window_start = offset or 0
+        page, page_size = window_start // window_size + 1, window_size
+    else:
+        window_size, window_start = page_size, (page - 1) * page_size
 
     total = await db.scalar(select(func.count(Trip.id)).where(*base_filter)) or 0
 
     query = (
         select(Trip)
         .where(*base_filter)
-        .order_by(Trip.start_date.desc(), Trip.created_at.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
+        .order_by(Trip.start_date.desc(), Trip.created_at.desc(), Trip.id)
+        .offset(window_start)
+        .limit(window_size)
     )
     trips = (await db.scalars(query)).all()
 
     return TripListResponse(
-        items=[TripResponse.model_validate(t) for t in trips],
+        items=await _trip_responses(db, list(trips)),
         page=page,
         page_size=page_size,
         total=total,
@@ -332,7 +427,7 @@ async def get_trip(
     if trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
-    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
+    if user.role not in TRIP_READ_ALL_ROLES and trip.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
     expenses = (
@@ -361,6 +456,10 @@ async def get_trip(
         end_date=trip.end_date,
         status=trip.status,
         created_at=trip.created_at,
+        rejection_reason=trip.rejection_reason,
+        submitted_at=trip.submitted_at,
+        decided_at=trip.decided_at,
+        **_with_decider(trip, await _deciders(db, [trip])),
         expenses=[_to_expense_response(e) for e in expenses],
         totals_by_category=totals_by_cat,
         total=total_amount,
@@ -510,8 +609,7 @@ async def close_trip(
     if trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
-    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    _owner_write_error(user, trip.user_id, "encerrá-la")
 
     if trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
@@ -528,6 +626,18 @@ async def close_trip(
         )
     ).all()
 
+    if not expenses:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Viagem sem despesas não pode ser enviada para aprovação",
+        )
+
+    if any(expense.status == "rejeitada" for expense in expenses):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Há despesa rejeitada; corrija ou exclua antes de reenviar",
+        )
+
     # S5-07: a viagem só segue para aprovação sem despesas em processamento ou revisão.
     if any(_blocks_submission(expense) for expense in expenses):
         raise HTTPException(
@@ -535,6 +645,7 @@ async def close_trip(
             "Existem despesas em processamento ou revisão",
         )
 
+    _clear_previous_decision(trip)
     now = datetime.now(timezone.utc)
     trip.status = TripStatus.aguardando_aprovacao
     trip.end_date = end_date
@@ -576,8 +687,102 @@ async def close_trip(
         end_date=trip.end_date,
         status=trip.status,
         created_at=trip.created_at,
+        rejection_reason=trip.rejection_reason,
+        submitted_at=trip.submitted_at,
+        decided_at=trip.decided_at,
+        decided_by=None,
         summary=summary,
     )
+
+
+@router.post(
+    "/trips/{trip_id}/reopen",
+    response_model=TripResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Reabrir viagem rejeitada",
+    description="Só o colaborador dono, e só para viagem `rejeitada`: volta para `aberta` "
+    "(sem `end_date`, `submitted_at` e `decided_*`) para o colaborador corrigir e enviar de novo "
+    "por `PATCH /trips/{id}/close`. O motivo da rejeição (`rejection_reason`) fica na viagem "
+    "até o novo envio. Despesas aprovadas voltam a `registrada`, mas despesas rejeitadas "
+    "continuam `rejeitada` até o dono alterá-las ou excluí-las. A reabertura entra na trilha "
+    "de auditoria; sem a trilha (`503`), nada muda.",
+    responses={
+        403: {"description": "Admin ou financeiro tentando reabrir viagem de outra pessoa"},
+        404: {"description": "Viagem não existe, é de outro tenant ou de outro colaborador"},
+        409: {"description": "A viagem não está rejeitada"},
+        503: {"description": "Trilha de auditoria indisponível; a viagem não foi reaberta"},
+    },
+)
+async def reopen_trip(
+    trip_id: UUID,
+    user: TenantUser,
+    db: Session,
+    audit: ApprovalAudit,
+) -> TripResponse:
+    trip = await db.scalar(
+        select(Trip)
+        .where(Trip.id == trip_id, Trip.tenant_id == user.tenant_id)
+        .with_for_update()
+    )
+    if trip is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    if trip.user_id != user.id:
+        if user.role in TRIP_READ_ALL_ROLES:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "Apenas o dono da viagem pode reabri-la"
+            )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    if trip.status != TripStatus.rejeitada:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Apenas viagens rejeitadas podem ser reabertas"
+        )
+
+    before = _trip_audit_snapshot(trip)
+    decided_expenses = (
+        await db.scalars(
+            select(Expense).where(
+                Expense.trip_id == trip.id,
+                Expense.tenant_id == user.tenant_id,
+                Expense.status.in_(("aprovada", "rejeitada")),
+            )
+        )
+    ).all()
+    reopened_expenses = [
+        expense for expense in decided_expenses if expense.status == "aprovada"
+    ]
+    rejected_expenses = [
+        expense for expense in decided_expenses if expense.status == "rejeitada"
+    ]
+    for expense in reopened_expenses:
+        expense.status = "registrada"
+    trip.status = TripStatus.aberta
+    trip.end_date = None
+    trip.submitted_at = None
+    trip.closed_at = None
+    trip.approved_at = None
+    trip.decided_at = None
+    trip.decided_by_user_id = None
+    trip.approval_status = "pendente"
+    await db.flush()
+    await _record_decision(
+        db,
+        audit,
+        user_id=user.id,
+        tenant_id=user.tenant_id,
+        resource_type="trip",
+        resource_id=trip.id,
+        action="reabertura",
+        reason=None,
+        antes=before,
+        depois={
+            **_trip_audit_snapshot(trip),
+            "despesas_reabertas": len(reopened_expenses),
+            "despesas_rejeitadas_mantidas": len(rejected_expenses),
+        },
+    )
+    await db.commit()
+    await db.refresh(trip)
+    return await _trip_response(db, trip)
 
 
 # =============================================================================
@@ -587,9 +792,12 @@ async def close_trip(
 # --- S5-14: conformidade da viagem -------------------------------------------
 # Regra única, usada na fila (filtro SQL + motivo) e na aprovação em lote.
 
+REJECTED_EXPENSE_REASON = "Há despesa rejeitada"
+
+
 def _noncompliance_reason(expenses: list[Expense]) -> str | None:
     if any(e.status == "rejeitada" for e in expenses):
-        return "Há despesa rejeitada"
+        return REJECTED_EXPENSE_REASON
     if any(_blocks_submission(e) for e in expenses):
         return "Há despesa em processamento ou revisão"
     if any(e.policy_status in ("alerta", "violacao") for e in expenses):
@@ -658,7 +866,7 @@ async def _expenses_by_trip(
 async def list_pending_approvals(
     user: Approver,
     db: Session,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     page_size: int = Query(20, ge=1, le=100),
     compliant_only: bool = Query(False),
 ) -> PendingTripListResponse:
@@ -694,6 +902,22 @@ async def list_pending_approvals(
     return PendingTripListResponse(items=items, page=page, page_size=page_size, total=total)
 
 
+async def _compensate_audit(audit: ApprovalAuditCollection) -> None:
+    compensate = getattr(audit, "compensate", None)
+    if compensate is not None:
+        await compensate()
+
+
+async def _commit_decision(db: AsyncSession, audit: ApprovalAuditCollection) -> None:
+    """Commit; se falhar, compensa a trilha já gravada no Mongo (fora da transação)."""
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        await _compensate_audit(audit)
+        raise
+
+
 async def _record_decision(
     db: AsyncSession,
     audit: ApprovalAuditCollection,
@@ -704,6 +928,7 @@ async def _record_decision(
         await audit.record(**fields)
     except Exception:
         await db.rollback()
+        await _compensate_audit(audit)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "Trilha de auditoria indisponível; a decisão não foi registrada",
@@ -747,9 +972,14 @@ async def _apply_trip_decision(
     """Muda o estado e grava a auditoria; o commit fica com quem chama."""
     before = _trip_audit_snapshot(trip)
     trip.status = decision
-    trip.decided_at = datetime.now(timezone.utc)
+    decided_at = datetime.now(timezone.utc)
+    trip.decided_at = decided_at
     trip.approval_status = "aprovada" if decision == TripStatus.aprovada else "rejeitada"
+    if decision == TripStatus.aprovada:
+        trip.approved_at = decided_at
     await db.flush()
+    trip.decided_by_user_id = user.id
+    trip.rejection_reason = reason if decision == TripStatus.rejeitada else None
     after = _trip_audit_snapshot(trip)
     fields: dict[str, object] = {}
     if batch_id is not None:
@@ -769,6 +999,20 @@ async def _apply_trip_decision(
     )
 
 
+async def _refuse_trip_with_rejected_expense(trip: Trip, db: AsyncSession) -> None:
+    """Aprovação individual com a mesma regra da aprovação em lote para despesa rejeitada (409)."""
+    rejected = await db.scalar(
+        select(func.count(Expense.id)).where(
+            Expense.trip_id == trip.id,
+            Expense.tenant_id == trip.tenant_id,
+            Expense.status == "rejeitada",
+        )
+    )
+    if rejected:
+        await db.rollback()  # libera o lock da viagem
+        raise HTTPException(status.HTTP_409_CONFLICT, REJECTED_EXPENSE_REASON)
+
+
 async def _decide_trip(
     trip_id: UUID,
     decision: TripStatus,
@@ -779,9 +1023,12 @@ async def _decide_trip(
     notifier: ApprovalNotifier,
     background: BackgroundTasks,
 ) -> TripResponse:
+    audit = RecordingAudit(audit)
     trip = await _trip_for_decision(trip_id, user, db)
+    if decision == TripStatus.aprovada:
+        await _refuse_trip_with_rejected_expense(trip, db)
     await _apply_trip_decision(trip, decision, reason, user, db, audit)
-    await db.commit()
+    await _commit_decision(db, audit)
     await db.refresh(trip)
     snapshot = await _trip_snapshot(db, trip)
     if snapshot is not None:
@@ -792,7 +1039,7 @@ async def _decide_trip(
             reason=reason,
             decided_by=await _approver_name(db, user),
         )
-    return TripResponse.model_validate(trip)
+    return await _trip_response(db, trip)
 
 
 @router.post(
@@ -800,6 +1047,14 @@ async def _decide_trip(
     response_model=TripResponse,
     status_code=status.HTTP_200_OK,
     summary="Aprovar viagem",
+    description="Apenas `admin`, que não decide a própria viagem. `409` se a viagem não "
+    "está em `aguardando_aprovacao` ou se tem despesa rejeitada (mesma regra da aprovação em "
+    "lote: `Há despesa rejeitada`); nesse caso rejeite a viagem para o colaborador corrigi-la.",
+    responses={
+        403: {"description": "Não é admin do tenant ou é a própria viagem do gestor"},
+        404: {"description": "Viagem não existe neste tenant"},
+        409: {"description": "Fora da fila de aprovação ou com despesa rejeitada"},
+    },
 )
 async def approve_trip(
     trip_id: UUID,
@@ -833,6 +1088,7 @@ async def approve_trips_batch(
     notifier: Notifier,
     background: BackgroundTasks,
 ) -> BatchApprovalResponse:
+    audit = RecordingAudit(audit)
     requested = list(dict.fromkeys(body.trip_ids))  # remove repetidos, mantém a ordem
     # Ordem estável no lock evita deadlock entre dois lotes concorrentes.
     locked = (
@@ -871,7 +1127,7 @@ async def approve_trips_batch(
             approved.append(trip)
 
     if approved:
-        await db.commit()
+        await _commit_decision(db, audit)
         decided_by = await _approver_name(db, user)
         for trip in approved:
             await db.refresh(trip)
@@ -886,7 +1142,7 @@ async def approve_trips_batch(
 
     return BatchApprovalResponse(
         batch_id=batch_id,
-        approved=[TripResponse.model_validate(trip) for trip in approved],
+        approved=await _trip_responses(db, approved),
         skipped=skipped,
     )
 
@@ -949,6 +1205,7 @@ async def _decide_expense(
     notifier: ApprovalNotifier,
     background: BackgroundTasks,
 ) -> ExpenseResponse:
+    audit = RecordingAudit(audit)
     expense = await _expense_for_decision(expense_id, user, db)
     before = _expense_audit_snapshot(expense)
     expense.status = decision
@@ -966,7 +1223,7 @@ async def _decide_expense(
         antes=before,
         depois=after,
     )
-    await db.commit()
+    await _commit_decision(db, audit)
     await db.refresh(expense)
     owner = await db.scalar(
         select(User).where(User.id == expense.trip.user_id, User.tenant_id == expense.tenant_id)
@@ -1108,8 +1365,7 @@ async def create_expense(
     if trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
-    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    _owner_write_error(user, trip.user_id, "adicionar despesas")
 
     async def existing_idempotent_expense() -> Expense | None:
         return await db.scalar(
@@ -1236,7 +1492,12 @@ async def update_expense(
     if expense is None or expense.trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
-    if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
+    if expense.trip.user_id != user.id:
+        if user.role in TRIP_READ_ALL_ROLES:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Apenas o dono da viagem pode editar a despesa",
+            )
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
     if expense.trip.status != TripStatus.aberta:
@@ -1258,6 +1519,16 @@ async def update_expense(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
 
     new_amount = body.amount if body.amount is not None else expense.amount
+    current_object_key = expense.receipt.object_key if expense.receipt is not None else None
+    changed = (
+        new_cat_id != expense.category_id
+        or new_amount != expense.amount
+        or new_date != expense.expense_date
+        or (
+            body.object_key is not None
+            and body.object_key != current_object_key
+        )
+    )
 
     if body.object_key is not None:
         expected_prefix = f"{user.tenant_id}/receipts/"
@@ -1310,6 +1581,8 @@ async def update_expense(
     expense.expense_date = new_date
     expense.policy_status = policy_status
     expense.policy_reasons = policy_reasons
+    if changed and expense.status in {"aprovada", "rejeitada"}:
+        expense.status = "registrada"
 
     current_receipt = expense.receipt
     await db.commit()
@@ -1340,21 +1613,38 @@ async def delete_expense(
     if expense is None or expense.trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
-    if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
+    if expense.trip.user_id != user.id:
+        if user.role in TRIP_READ_ALL_ROLES:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Apenas o dono da viagem pode excluir a despesa",
+            )
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
     if expense.trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
 
+    receipt_key = None
     if expense.receipt is not None:
-        storage = getattr(request.app.state, "receipt_storage", None)
-        if storage is not None:
-            try:
-                storage.delete_receipt(expense.receipt.object_key)
-            except Exception:
-                pass
+        receipt_key = expense.receipt.object_key
         await db.delete(expense.receipt)
 
     await db.delete(expense)
     await db.commit()
+
+    # O objeto só sai do armazenamento depois do commit: se o banco falhar, a despesa
+    # continua com a nota. Falha ao apagar não desfaz a exclusão; fica no log (sem a
+    # chave, que é dado pessoal) para o objeto órfão ser removido depois.
+    if receipt_key is not None:
+        storage = getattr(request.app.state, "receipt_storage", None)
+        if storage is None:
+            logger.error("Despesa %s excluída, mas não há armazenamento para apagar a nota", expense_id)
+        else:
+            try:
+                await asyncio.to_thread(storage.delete_receipt, user.tenant_id, receipt_key)
+            except Exception as exc:
+                logger.error(
+                    "Despesa %s excluída, mas a nota não foi apagada do armazenamento (%s: %s)",
+                    expense_id, type(exc).__name__, exc,
+                )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

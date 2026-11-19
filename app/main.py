@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -7,15 +8,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.infrastructure.settings import Settings, get_settings
+from app.infrastructure.settings import Settings, get_settings, is_public_jwt_secret
 from app.application.auth import Login
 from app.application.tokens import AuthenticateToken
 from app.application.session import GetMe, Logout, RefreshSession
 from app.infrastructure.tokens import TokenService
 from app.infrastructure.auth import Argon2PasswordVerifier, SqlAlchemyUserRepository
 from app.infrastructure.rate_limit import LoginRateLimiter
-from app.infrastructure.session import RedisTokenDenylist, SqlAlchemyUserByIdRepository
+from app.infrastructure.session import (
+    RedisTokenDenylist, SqlAlchemyUserByIdRepository, SqlAlchemyUserSessionRepository,
+)
 from app.presentation.http.auth import router as auth_router
+from app.presentation.http.password_reset import router as password_reset_router
 from app.presentation.http.policies import router as policies_router
 from app.presentation.http.invites import router as invites_router
 from app.presentation.http.users import router as users_router
@@ -42,6 +46,19 @@ class _DevSqliteRateLimiter(LoginRateLimiter):
             return 0
         try:
             return await super().transition(ip, event)
+        except Exception:
+            self._redis_offline = True
+            return 0
+
+    async def check(
+        self, key: str, *, namespace: str, attempts: int, window_seconds: int,
+    ) -> int:
+        if self._redis_offline:
+            return 0
+        try:
+            return await super().check(
+                key, namespace=namespace, attempts=attempts, window_seconds=window_seconds,
+            )
         except Exception:
             self._redis_offline = True
             return 0
@@ -87,41 +104,59 @@ def build_login(settings: Settings, sessions: async_sessionmaker | None,
                               settings.refresh_token_ttl_seconds), limiter)
 
 
+# Os nomes abaixo precisam ser idênticos às `tags` dos routers, senão o Swagger
+# mostra a tag sem descrição (tests/test_openapi_tags.py garante a correspondência).
 OPENAPI_TAGS = [
     {
         "name": "Autenticação",
         "description": "Ciclo de vida de sessão: login JWT com Argon2id, renovação com refresh token, logout seguro e consulta de perfil `/auth/me`.",
     },
     {
-        "name": "Viagens e Despesas",
-        "description": "Gestão de viagens corporativas e registro de despesas, com cálculo automático de conformidade frente às políticas.",
+        "name": "Viagens e despesas",
+        "description": "Viagens corporativas, registro de despesas com avaliação automática de conformidade, resultado e correção manual do OCR/NFC-e, e fluxo de aprovação do gestor (individual, em lote, rejeição com motivo obrigatório).",
     },
     {
-        "name": "Aprovações e Decisão do Gestor",
-        "description": "Fluxo de aprovação individual, aprovação em lote, rejeição com motivo obrigatório e trilha de auditoria imutável.",
-    },
-    {
-        "name": "OCR e Comprovantes",
-        "description": "Leitura de comprovantes fiscais, leitura de NFC-e via SEFAZ, correção manual de dados pelo colaborador e URLs seguras S3.",
+        "name": "Upload de notas",
+        "description": "URLs pré-assinadas S3/MinIO para enviar e ler comprovantes (JPEG, PNG ou PDF), sempre isoladas por tenant.",
     },
     {
         "name": "Dashboard do Gestor e Módulo Preditivo",
         "description": "Agregados gerenciais em tempo real por categoria/mês, tempo médio de aprovação e projeções preditivas via Média Móvel Ponderada (WMA).",
     },
     {
-        "name": "Políticas Corporativas",
+        "name": "Políticas de reembolso",
         "description": "Definição de regras de teto, categorias bloqueadas, exigência de notas e simulador de despesas sem persistência.",
     },
     {
-        "name": "Empresa e Usuários",
-        "description": "Gestão de colaboradores, convites, dados cadastrais da empresa e anonimização de titulares desligados (LGPD).",
+        "name": "Usuários",
+        "description": "Gestão de colaboradores da empresa: convite, importação por CSV, edição, desativação e anonimização de titulares desligados (LGPD).",
     },
     {
-        "name": "Super Admin",
-        "description": "Painel global da plataforma com visão agregada de todos os tenants, saúde dos serviços e monitoramento de falhas.",
+        "name": "Convites",
+        "description": "Emissão, reenvio e aceite de convites do primeiro Admin de cada empresa.",
     },
     {
-        "name": "Sistema e Saúde",
+        "name": "Tenants",
+        "description": "Cadastro das empresas clientes: criação, consulta, edição e suspensão/reativação.",
+    },
+    {
+        "name": "Categorias",
+        "description": "Categorias de despesa da empresa usadas pelas viagens e pelas políticas.",
+    },
+    {
+        "name": "Onboarding",
+        "description": "Progresso do assistente de configuração inicial da empresa.",
+    },
+    {
+        "name": "Notificações",
+        "description": "Notificações internas do usuário: listagem, marcação como lida e leitura em massa.",
+    },
+    {
+        "name": "Dashboard Super Admin",
+        "description": "Painel global da plataforma com métricas agregadas de todos os tenants e monitoramento de falhas de comprovantes.",
+    },
+    {
+        "name": "system",
         "description": "Healthchecks liveness (`/health`) e readiness (`/health/ready`) com monitoramento ativo de Postgres, MongoDB, Redis e MinIO.",
     },
 ]
@@ -146,6 +181,12 @@ Todas as operações pertencem estritamente à empresa do usuário logado via **
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the HTTP application and connect its concrete dependencies."""
     app_settings = settings or get_settings()
+    if app_settings.jwt_secret is not None and is_public_jwt_secret(
+        app_settings.jwt_secret.get_secret_value()
+    ):  # Settings já recusa isso fora de development; aqui só avisa no ambiente local
+        logging.getLogger("credly.security").warning(
+            "JWT_SECRET_KEY de exemplo em uso (só development): gere um segredo próprio."
+        )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -160,6 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.login_limiter = (
             _DevSqliteRateLimiter(redis) if is_dev_sqlite else LoginRateLimiter(redis)
         )
+        application.state.password_reset_limiter = application.state.login_limiter
         if app_settings.database_url:
             engine = create_async_engine(app_settings.database_url.get_secret_value(),
                                          hide_parameters=True, pool_pre_ping=True)
@@ -177,7 +219,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         denylist = _DevSqliteTokenDenylist(redis) if is_dev_sqlite else RedisTokenDenylist(redis)
         application.state.refresh_use_case = (
-            RefreshSession(token_service, denylist) if token_service else None
+            RefreshSession(token_service, denylist,
+                           SqlAlchemyUserSessionRepository(application.state.sessions))
+            if token_service and application.state.sessions else None
         )
         application.state.logout_use_case = (
             Logout(token_service, denylist) if token_service else None
@@ -199,7 +243,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     production = app_settings.environment == "production"
     application = FastAPI(
-        title="Credly API — Gestão de Viagens e Despesas",
+        title=app_settings.app_name,
         description=API_DESCRIPTION,
         version=app_settings.app_version,
         openapi_tags=OPENAPI_TAGS,
@@ -235,11 +279,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = app_settings
     application.state.sessions = None
     application.state.login_use_case = None
+    application.state.password_reset_limiter = None
     application.state.refresh_use_case = None
     application.state.logout_use_case = None
     application.state.get_me_use_case = None
     application.state.receipt_storage = S3ReceiptStorage(
         endpoint=app_settings.object_storage_endpoint,
+        internal_endpoint=app_settings.object_storage_internal_endpoint,
         access_key=app_settings.object_storage_access_key,
         secret_key=app_settings.object_storage_secret_key.get_secret_value(),
         bucket=app_settings.object_storage_bucket,
@@ -258,6 +304,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.include_router(create_system_router())
     application.include_router(auth_router)
+    application.include_router(password_reset_router)
     application.include_router(policies_router)
     application.include_router(invites_router)
     application.include_router(users_router)

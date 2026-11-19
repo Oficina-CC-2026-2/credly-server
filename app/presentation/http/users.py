@@ -12,7 +12,9 @@ from app.application.users import (
     EmptyCSVError,
     InvalidCSVHeader,
     InvalidManagedRole,
+    LastActiveAdmin,
     ManagedUserNotFound,
+    PUBLIC_ROLE,
     UserAlreadyAnonymized,
     UserAlreadyExists,
     UserManagementService,
@@ -21,7 +23,7 @@ from app.application.users import (
 from app.core.middleware.tenant_context import tenant_context
 from app.db.mongo.privacy_audit import get_privacy_audit_collection
 from app.domain.auth import AuthenticatedUser
-from app.infrastructure.invitations import ConsoleInvitationNotifier, SqlAlchemyInvitationRepository
+from app.infrastructure.invitations import SqlAlchemyInvitationRepository, invitation_notifier_for
 from app.infrastructure.users import SqlAlchemyUserManagementRepository
 from app.presentation.http.dependencies import get_current_user
 
@@ -29,7 +31,7 @@ Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True,
                                          min_length=3, max_length=320,
                                          pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-ManagedRole = Literal["admin", "user"]
+ManagedRole = Literal["admin", "financeiro", "user"]
 
 
 class UserInviteRequest(BaseModel):
@@ -72,7 +74,7 @@ class UserResponse(BaseModel):
     @classmethod
     def public_role(cls, value):
         raw = value.value if hasattr(value, "value") else str(value)
-        return "admin" if raw == "admin" else "user"
+        return PUBLIC_ROLE.get(raw, "user")
 
 
 class UserAnonymizeRequest(BaseModel):
@@ -138,7 +140,7 @@ async def get_user_management_service(
 ) -> UserManagementService:
     settings = request.app.state.settings
     invitations = InvitationService(
-        SqlAlchemyInvitationRepository(session), ConsoleInvitationNotifier(),
+        SqlAlchemyInvitationRepository(session), invitation_notifier_for(settings),
         settings.invitation_acceptance_url, settings.invitation_ttl_hours,
     )
     return UserManagementService(
@@ -177,7 +179,14 @@ async def list_users(user: Admin, service: Service):
     return await service.list(tenant_id(user))
 
 
-@router.patch("/{user_id}", response_model=UserResponse)
+@router.patch(
+    "/{user_id}",
+    response_model=UserResponse,
+    responses={
+        404: {"description": "Usuário não existe neste tenant"},
+        409: {"description": "Rebaixaria o único admin ativo do tenant"},
+    },
+)
 async def update_user(user_id: UUID, body: UserUpdateRequest, user: Admin, service: Service):
     try:
         return await service.update(
@@ -187,14 +196,25 @@ async def update_user(user_id: UUID, body: UserUpdateRequest, user: Admin, servi
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
     except InvalidManagedRole as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+    except LastActiveAdmin as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
 
 
-@router.delete("/{user_id}/deactivate", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{user_id}/deactivate",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        404: {"description": "Usuário não existe neste tenant"},
+        409: {"description": "É o único admin ativo do tenant (inclui desativar a si mesmo)"},
+    },
+)
 async def deactivate_user(user_id: UUID, user: Admin, service: Service) -> Response:
     try:
         await service.deactivate(tenant_id(user), user_id)
     except ManagedUserNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+    except LastActiveAdmin as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

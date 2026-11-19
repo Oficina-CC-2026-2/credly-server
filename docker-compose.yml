@@ -1,13 +1,15 @@
 services:
   api:
     build: .
+    image: credly-server:local
     container_name: credly-api
     ports:
-      - "8000:8000"
+      # Só loopback; para testar de um celular na rede local, API_HOST_IP=0.0.0.0 (rede confiável).
+      - "${API_HOST_IP:-127.0.0.1}:8000:8000"
     volumes:
       - ./app:/code/app
     command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --no-server-header
-    environment:
+    environment: &api-env
       CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
       CREDLY_POSTGRES_USER: ${POSTGRES_USER:-credly}
       CREDLY_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-credly}
@@ -20,14 +22,18 @@ services:
       CREDLY_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
       CREDLY_OBJECT_STORAGE_ENDPOINT: ${CREDLY_OBJECT_STORAGE_ENDPOINT:-http://localhost:9000}
       CREDLY_OBJECT_STORAGE_INTERNAL_ENDPOINT: http://minio:9000
+      # Readiness probe roda dentro do container da API: localhost não serve.
+      CREDLY_OBJECT_STORAGE_HEALTH_URL: http://minio:9000/minio/health/live
       CREDLY_OBJECT_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:-credly-minio}
       CREDLY_OBJECT_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-credly-minio-development}
       CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
-      CREDLY_CORS_ALLOWED_ORIGINS: ${CREDLY_CORS_ALLOWED_ORIGINS:-http://localhost:8081,http://127.0.0.1:8081}
+      CREDLY_CORS_ALLOWED_ORIGINS: ${CREDLY_CORS_ALLOWED_ORIGINS:-http://localhost:8081,http://127.0.0.1:8081,http://localhost:5173,http://127.0.0.1:5173}
       CREDLY_ACCESS_TOKEN_TTL_SECONDS: ${CREDLY_ACCESS_TOKEN_TTL_SECONDS:-300}
       CREDLY_REFRESH_TOKEN_TTL_SECONDS: ${CREDLY_REFRESH_TOKEN_TTL_SECONDS:-604800}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Configure JWT_SECRET_KEY no .env}
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       db:
@@ -37,8 +43,23 @@ services:
       minio-init:
         condition: service_completed_successfully
 
+  # One-shot, roda em todo `up`: aplica as migrations (alembic upgrade head)
+  # antes de api, worker e beat. Idempotente. Mesmo papel do `migrate` do
+  # docker-compose.homolog.yml.
+  migrate:
+    build: .
+    image: credly-server:local
+    container_name: credly-migrate
+    restart: "no"
+    command: uv run --no-sync alembic upgrade head
+    environment: *api-env
+    depends_on:
+      db:
+        condition: service_healthy
+
   worker:
     build: .
+    image: credly-server:local
     container_name: credly-ocr-worker
     volumes:
       - ./app:/code/app
@@ -59,6 +80,8 @@ services:
       CREDLY_OBJECT_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-credly-minio-development}
       CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       db:
@@ -70,6 +93,7 @@ services:
 
   beat:
     build: .
+    image: credly-server:local
     container_name: credly-celery-beat
     volumes:
       - ./app:/code/app
@@ -84,17 +108,42 @@ services:
       CREDLY_REDIS_URL: redis://redis:6379/0
       CREDLY_ENVIRONMENT: ${CREDLY_ENVIRONMENT:-development}
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       db:
         condition: service_healthy
+
+  # Dados de demonstração, sob demanda (não sobe com `up`):
+  #   docker compose -p credly-local run --rm seed
+  # Cria o super admin (admin@credly.com), Empresa A/B e os tenants DEMO Aurora e Boreal,
+  # com viagens abertas, aguardando aprovação, aprovadas e rejeitadas, e as notificações
+  # in-app correspondentes (Mongo; opcional, só avisa se o Mongo estiver fora).
+  # Idempotente. Senha de todos os usuários: CREDLY_SEED_PASSWORD, sem padrão no compose
+  # (o .env.example traz 123456 só para desenvolvimento local; troque fora dele).
+  seed:
+    build: .
+    image: credly-server:local
+    container_name: credly-seed
+    profiles: [seed]
+    restart: "no"
+    # A exigência vale só ao rodar o seed (o `:?` no environment quebraria qualquer `up` sem a variável).
+    command: ["sh", "-c", ": \"$${CREDLY_SEED_PASSWORD:?Configure CREDLY_SEED_PASSWORD no .env}\" && python -m app.db.seed && python -m app.db.seed_demo && python -m app.db.seed_notifications"]
+    environment:
+      <<: *api-env
+      CREDLY_SEED_PASSWORD: ${CREDLY_SEED_PASSWORD:-}
+      CREDLY_SEED_DEMO_PASSWORD: ${CREDLY_SEED_PASSWORD:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
   db:
     image: postgres:16-alpine
     container_name: credly-db
     restart: always
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-credly}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-credly}
@@ -125,7 +174,8 @@ services:
     container_name: credly-mongo
     restart: always
     ports:
-      - "27017:27017"
+      # MongoDB sem autenticação: nunca fora do loopback.
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
     healthcheck:
@@ -148,7 +198,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-credly-minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-credly-minio-development}
-      MINIO_API_CORS_ALLOW_ORIGIN: ${MINIO_API_CORS_ALLOW_ORIGIN:-http://localhost:8081,http://127.0.0.1:8081}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${MINIO_API_CORS_ALLOW_ORIGIN:-http://localhost:8081,http://127.0.0.1:8081,http://localhost:5173,http://127.0.0.1:5173}
     volumes:
       - minio_data:/data
     healthcheck:

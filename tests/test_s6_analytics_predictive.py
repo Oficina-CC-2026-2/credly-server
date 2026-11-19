@@ -127,14 +127,13 @@ def test_s6_05_demo_seed_is_idempotent_and_has_no_real_pii(tmp_path) -> None:
             assert expense_count_1 == expense_count_2
             assert forecast_count_1 == forecast_count_2
 
-            # Verifica 6 meses de viagens encerradas e aprovadas para cada tenant
+            # Verifica 6 meses de viagens aprovadas para cada tenant
             for t_id in (TENANT_A_ID, TENANT_B_ID):
                 approved_trips = (
                     await session.scalars(
                         select(Trip).where(
                             Trip.tenant_id == t_id,
-                            Trip.status == TripStatus.encerrada,
-                            Trip.approval_status == "aprovada",
+                            Trip.status == TripStatus.aprovada,
                         )
                     )
                 ).all()
@@ -248,6 +247,7 @@ def test_s6_06_manager_dashboard_and_tenant_isolation(tmp_path, monkeypatch) -> 
     )
     app = create_app(settings)
     app.state.sessions = session_maker
+    app.state.tenant_sessions = session_maker
 
     token_admin_a = _make_token(ADMIN_A_ID, TENANT_A_ID, UserRole.admin.value)
     token_fin_a = _make_token(FINANCEIRO_A_ID, TENANT_A_ID, UserRole.financeiro.value)

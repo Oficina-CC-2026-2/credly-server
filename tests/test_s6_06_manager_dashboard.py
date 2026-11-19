@@ -78,6 +78,8 @@ async def _build_scenario():
         ("pending_new", HOTEL_ID, "20.00", date(2026, 11, 4), "registrada"),
         ("legacy_decided", FOOD_ID, "70.00", date(2026, 4, 10), "registrada"),  # fora do período
         ("other_tenant", FOOD_B_ID, "5000.00", date(2026, 10, 5), "registrada"),
+        # viagem aberta ainda fora de qualquer total; precisa de despesa para poder ser enviada
+        ("open", FOOD_ID, "15.00", date(2026, 9, 2), "registrada"),
     ]
     async with sessions() as database:
         database.add_all([
@@ -144,17 +146,16 @@ async def test_dashboard_aggregates_spending_pending_and_approval_time():
     body = response.json()
     assert body["period"] == {"start": "2026-06", "end": "2026-11", "timezone": "America/Sao_Paulo"}
     assert body["currency"] == "BRL"
-    # Sem a despesa rejeitada (50), a viagem rejeitada (999), o mês fora do período (70)
-    # e o outro tenant (5000).
-    assert body["amount"] == "160.00"
-    assert body["expense_count"] == 4
+    # Só viagens aprovadas: ficam de fora a despesa rejeitada (50), a viagem rejeitada (999),
+    # as viagens aguardando aprovação (30 e 20), o mês fora do período (70) e o outro tenant (5000).
+    assert body["amount"] == "110.00"
+    assert body["expense_count"] == 2
     assert [(c["category_name"], c["amount"], c["expense_count"]) for c in body["by_category"]] == [
-        ("Alimentação", "140.00", 3),
-        ("Hospedagem", "20.00", 1),
+        ("Alimentação", "110.00", 2),
     ]
     assert [(m["month"], m["amount"]) for m in body["by_month"]] == [
         ("2026-06", "0.00"), ("2026-07", "0.00"), ("2026-08", "0.00"),
-        ("2026-09", "10.00"), ("2026-10", "100.00"), ("2026-11", "50.00"),
+        ("2026-09", "10.00"), ("2026-10", "100.00"), ("2026-11", "0.00"),
     ]
 
     pending = body["pending_approval"]
@@ -181,13 +182,43 @@ async def test_dashboard_aggregates_spending_pending_and_approval_time():
 
 
 @pytest.mark.anyio
+async def test_range_totals_ignore_open_pending_and_rejected_trips():
+    engine, _, client, _, _ = await _build_scenario()
+
+    # Novembro tem só viagens aguardando aprovação (30 + 20): nada de gasto aprovado.
+    november = (await client.get("/analytics/dashboard?from=2026-11&to=2026-11")).json()
+    assert (november["amount"], november["expense_count"]) == ("0.00", 0)
+    assert november["by_category"] == []
+    assert november["by_month"][0]["amount"] == "0.00"
+    # O que está em análise continua visível, mas separado do gasto aprovado.
+    assert november["pending_approval"]["count"] == 3
+    assert november["pending_approval"]["amount"] == "50.00"
+
+    # Outubro: só a viagem aprovada (100); a rejeitada (999) e a despesa rejeitada (50) ficam fora.
+    october = (await client.get("/analytics/dashboard?from=2026-10&to=2026-10")).json()
+    assert (october["amount"], october["expense_count"]) == ("100.00", 1)
+
+    # Período inteiro: 100 (out) + 10 (set, viagem aprovada antiga); pendentes e rejeitada fora.
+    full_period = (await client.get("/analytics/dashboard?from=2026-06&to=2026-11")).json()
+    assert full_period["amount"] == "110.00"
+    await engine.dispose()
+
+
+@pytest.mark.anyio
 async def test_dashboard_is_scoped_to_the_token_tenant():
     engine, _, client, current, _ = await _build_scenario()
 
     own = (await client.get(PERIOD)).json()
     forged = await client.get(f"{PERIOD}&tenant_id={TENANT_B}")
     assert forged.status_code == 200
-    assert forged.json() == own
+
+    def _stable(payload: dict) -> dict:
+        # waiting_seconds depende de "agora" e muda entre duas chamadas seguidas.
+        for trip in payload["pending_approval"]["oldest"]:
+            trip.pop("waiting_seconds", None)
+        return payload
+
+    assert _stable(forged.json()) == _stable(own)
 
     current["user"] = AuthenticatedUser(id=uuid4(), tenant_id=TENANT_B, role="admin")
     other = (await client.get(PERIOD)).json()
@@ -251,12 +282,89 @@ async def test_submission_and_decision_record_their_timestamps():
     assert closed.status_code == 200, closed.text
 
     current["user"] = AuthenticatedUser(id=ADMIN_ID, tenant_id=TENANT_A, role="admin")
+    pending = await client.get("/analytics/dashboard?months=1&horizon_months=1")
+    assert pending.status_code == 200, pending.text
+    assert trip_ids["open"].hex in {item["trip_id"].replace("-", "") for item in pending.json()["pending_approval_trips"]}
+
     decided = await client.post(f"/trips/{trip_ids['open']}/approve")
     assert decided.status_code == 200, decided.text
+
+    dashboard = await client.get("/analytics/dashboard?months=1&horizon_months=1")
+    assert dashboard.status_code == 200, dashboard.text
+    assert dashboard.json()["approved_trips_count"] == 4
+    assert dashboard.json()["average_approval_time_hours"] > 8.0
 
     async with sessions() as database:
         trip = await database.get(Trip, trip_ids["open"])
     submitted_at = trip.submitted_at.replace(tzinfo=timezone.utc)
     decided_at = trip.decided_at.replace(tzinfo=timezone.utc)
     assert before <= submitted_at <= decided_at
+    assert trip.approved_at is not None
+    assert trip.approved_at.replace(tzinfo=timezone.utc) == decided_at
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_dashboard_contract_is_a_superset_for_both_frontend_query_shapes():
+    engine, _, client, _, _ = await _build_scenario()
+
+    indicator_response = await client.get("/analytics/dashboard?from=2026-06&to=2026-11")
+    predictive_response = await client.get("/analytics/dashboard?months=6&horizon_months=3")
+
+    assert indicator_response.status_code == predictive_response.status_code == 200
+    indicators = indicator_response.json()
+    predictive = predictive_response.json()
+
+    assert {
+        "period", "currency", "amount", "expense_count", "by_category", "by_month",
+        "pending_approval", "approval_time", "tenant_id",
+    } <= indicators.keys()
+    assert {
+        "tenant_id", "total_spent", "spending_by_category", "spending_by_month",
+        "pending_approval_count", "pending_approval_trips", "average_approval_time_hours",
+        "approved_trips_count", "forecasts", "forecast_by_category",
+    } <= predictive.keys()
+    assert {"month", "amount", "expense_count"} <= indicators["by_month"][0].keys()
+    assert {"count", "amount", "oldest"} <= indicators["pending_approval"].keys()
+    assert {
+        "trip_id", "user_id", "user_name", "origin_city", "start_date", "end_date",
+        "submitted_at", "waiting_seconds", "amount",
+    } <= indicators["pending_approval"]["oldest"][0].keys()
+    assert {"average_seconds", "decided_trips", "by_month"} <= indicators["approval_time"].keys()
+    assert {"month", "total_amount", "by_category"} <= predictive["spending_by_month"][0].keys()
+    assert {"category_id", "category_name", "total_amount", "percentage", "expense_count"} <= predictive["spending_by_category"][0].keys()
+    assert {
+        "trip_id", "user_id", "user_name", "origin_city", "start_date", "end_date",
+        "closed_at", "total_amount", "expense_count",
+    } <= predictive["pending_approval_trips"][0].keys()
+    assert {"category_id", "category_name", "historical_monthly_average", "next_month_predicted_amount", "method", "window_months", "predictions"} <= predictive["forecast_by_category"][0].keys()
+    assert {"month", "forecast_month", "predicted_amount"} <= predictive["forecast_by_category"][0]["predictions"][0].keys()
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_recalculate_excludes_rejected_trip_from_forecast():
+    engine, _, client, _, _ = await _build_scenario()
+
+    response = await client.post(
+        "/analytics/forecasts/recalculate",
+        json={
+            "window_months": 1,
+            "horizon_months": 1,
+            "reference_month": "2026-10-01",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["period"] is not None
+    assert body["pending_approval"] is not None
+    assert body["approval_time"] is not None
+    assert len(body["by_month"]) == len(body["spending_by_month"]) == 1
+    food = next(
+        item for item in body["forecast_by_category"]
+        if item["category_name"] == "Alimentação"
+    )
+    # Aprovada = R$ 100; rejeitada = R$ 999. The latter must not enter the WMA.
+    assert food["next_month_predicted_amount"] == "100.00"
     await engine.dispose()

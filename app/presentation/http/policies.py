@@ -14,10 +14,11 @@ from app.db.mongo.collections import (
 from app.db.policy_repository import PolicyRepository
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
-from app.modules.policies.engine import ExpenseInput
+from app.modules.policies.engine import RULE_VIOLATED, RULE_WARNING, ExpenseInput
 from app.modules.policies.service import PolicyVersionService
 from app.presentation.http.dependencies import get_current_user
 from app.presentation.http.policy_schemas import (
+    AppliedRuleResponse,
     PolicyCreate,
     PolicyResponse,
     PolicyUpdate,
@@ -130,13 +131,21 @@ async def simulate_policy(
         expense_date=body.expense_date,
         has_receipt=body.has_receipt,
     )
-    result = await service.simulate(policy_id, tenant_id, expense)
-    reasons = list(result.reasons)
+    result, applied = await service.simulate_detailed(policy_id, tenant_id, expense)
     return SimulationResponse(
         status=result.status.value,
-        reasons=reasons,
-        warnings=reasons if result.status.value == "alerta" else [],
-        violations=reasons if result.status.value == "violacao" else [],
+        reasons=list(result.reasons),
+        warnings=[a.reason for a in applied if a.outcome == RULE_WARNING],
+        violations=[a.reason for a in applied if a.outcome == RULE_VIOLATED],
+        applied_rules=[
+            AppliedRuleResponse(
+                id=str(a.rule.id) if a.rule.id is not None
+                else f"{a.rule.tipo.value}:{a.rule.category_id}",
+                label=a.label,
+                outcome=a.outcome,
+            )
+            for a in applied
+        ],
     )
 
 
@@ -178,11 +187,15 @@ async def delete_policy(
     status_code=status.HTTP_201_CREATED,
 )
 async def create_rule(
-    policy_id: UUID, body: RuleCreate, user: Admin, service: VersionService
+    policy_id: UUID, body: RuleCreate, user: Admin, service: VersionService,
+    response: Response,
 ):
-    return await service.create_rule(
+    rule = await service.create_rule(
         policy_id, tenant_id_from(user), user.id, body.model_dump()
     )
+    response.headers["X-Policy-Id"] = str(rule.policy_id)
+    response.headers["X-Policy-Version"] = str(rule._policy_version)
+    return rule
 
 
 @router.get("/{policy_id}/rules", response_model=list[RuleResponse])
@@ -204,21 +217,31 @@ async def update_rule(
     body: RuleUpdate,
     user: Admin,
     service: VersionService,
+    response: Response,
 ):
-    return await service.update_rule(
+    rule = await service.update_rule(
         policy_id,
         rule_id,
         tenant_id_from(user),
         user.id,
         body.model_dump(exclude_unset=True),
     )
+    response.headers["X-Policy-Id"] = str(rule.policy_id)
+    response.headers["X-Policy-Version"] = str(rule._policy_version)
+    return rule
 
 
 @router.delete(
     "/{policy_id}/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 async def delete_rule(
-    policy_id: UUID, rule_id: UUID, user: Admin, service: VersionService
+    policy_id: UUID, rule_id: UUID, user: Admin, service: VersionService,
+    response: Response,
 ) -> Response:
-    await service.delete_rule(policy_id, rule_id, tenant_id_from(user), user.id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    resulting_policy_id, version = await service.delete_rule(
+        policy_id, rule_id, tenant_id_from(user), user.id
+    )
+    response.headers["X-Policy-Id"] = str(resulting_policy_id)
+    response.headers["X-Policy-Version"] = str(version)
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response

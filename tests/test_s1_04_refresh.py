@@ -13,7 +13,9 @@ from app.application.session import GetMe, Logout, RefreshSession
 from app.core.security import hash_password
 from app.infrastructure.models import Base, Tenant, User, UserRole
 from app.infrastructure.rate_limit import LoginRateLimiter
-from app.infrastructure.session import RedisTokenDenylist, SqlAlchemyUserByIdRepository
+from app.infrastructure.session import (
+    RedisTokenDenylist, SqlAlchemyUserByIdRepository, SqlAlchemyUserSessionRepository,
+)
 from app.infrastructure.settings import Settings
 from app.main import build_login, create_app
 
@@ -54,7 +56,9 @@ async def environment():
     from app.infrastructure.tokens import TokenService
     token_service = TokenService(SECRET)
     denylist = RedisTokenDenylist(redis)
-    app.state.refresh_use_case = RefreshSession(token_service, denylist)
+    app.state.refresh_use_case = RefreshSession(
+        token_service, denylist, SqlAlchemyUserSessionRepository(sessions)
+    )
     app.state.logout_use_case = Logout(token_service, denylist)
     app.state.get_me_use_case = GetMe(SqlAlchemyUserByIdRepository(sessions))
 

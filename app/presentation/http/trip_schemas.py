@@ -17,9 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from app.db.postgres.models import ReceiptOcrStatus, TripStatus
 from app.modules.expenses.ocr import OcrExtraction
 from app.presentation.http.auth import ErrorResponse
+from app.presentation.http.money import Money
 
 
-Money = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
 City = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
 ObjectKey = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 PolicyStatus = Literal["conforme", "alerta", "violacao"]
@@ -45,6 +45,13 @@ class TripCreate(BaseModel):
     start_date: date
 
 
+class DecidedBy(BaseModel):
+    """Quem aprovou ou rejeitou a viagem."""
+
+    id: UUID
+    name: str
+
+
 class TripResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True, json_schema_extra={"examples": [{
         "id": TRIP_ID,
@@ -55,6 +62,10 @@ class TripResponse(BaseModel):
         "end_date": None,
         "status": "aberta",
         "created_at": "2026-10-20T09:12:00-03:00",
+        "rejection_reason": None,
+        "submitted_at": None,
+        "decided_at": None,
+        "decided_by": None,
     }]})
 
     id: UUID
@@ -65,10 +76,24 @@ class TripResponse(BaseModel):
     end_date: date | None
     status: TripStatus
     created_at: datetime
+    rejection_reason: str | None = Field(
+        default=None,
+        description="Motivo informado na rejeição. Fica na viagem reaberta até um novo envio.",
+    )
+    submitted_at: datetime | None = Field(
+        default=None, description="Quando a viagem foi enviada para aprovação."
+    )
+    decided_at: datetime | None = Field(
+        default=None, description="Quando foi aprovada ou rejeitada; null enquanto aberta ou pendente."
+    )
+    decided_by: DecidedBy | None = Field(
+        default=None,
+        description="Gestor que decidiu. Viagens decididas antes desta versão ficam com null.",
+    )
 
 
 class TripListResponse(BaseModel):
-    """Listagem paginada: colaborador vê as próprias; Admin vê as do tenant."""
+    """Listagem paginada: colaborador vê as próprias; Admin e Financeiro veem as do tenant."""
 
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "items": [TripResponse.model_config["json_schema_extra"]["examples"][0]],
@@ -79,7 +104,7 @@ class TripListResponse(BaseModel):
 
     items: list[TripResponse]
     page: int = Field(ge=1)
-    page_size: int = Field(ge=1, le=100)
+    page_size: int = Field(ge=1, le=200)
     total: int = Field(ge=0)
 
 
@@ -433,27 +458,38 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     },
     "list_trips": {
         "summary": "Listar viagens",
-        "description": "Paginação por `page` (≥ 1) e `page_size` (1–100, padrão 20). "
-        "Colaborador vê só as próprias viagens; Admin vê as do tenant.",
+        "description": "Paginação por `page` (≥ 1) e `page_size` (1–100, padrão 20) ou, "
+        "alternativamente, por janela com `limit` (1–200, padrão 50 quando só `offset` vem) e "
+        "`offset` (≥ 0); a janela tem prioridade e a resposta mantém `page`/`page_size`/`total`. "
+        "Filtros opcionais: `status`, `from` e `to` (inclusivos, sobre a data de início da "
+        "viagem), `user_id`. Colaborador vê só as próprias viagens; Admin e Financeiro veem as "
+        "do tenant (o Financeiro só lê, não decide).",
         "response_model": TripListResponse,
         "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 422: VALIDATION},
     },
     "get_trip": {
         "summary": "Consultar viagem",
-        "description": "Traz as despesas e o total parcial por categoria.",
+        "description": "Traz as despesas e o total parcial por categoria. Colaborador lê só as "
+        "próprias; Admin e Financeiro leem qualquer viagem do tenant.",
         "response_model": TripDetailResponse,
         "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 404: TRIP_NOT_FOUND},
     },
     "close_trip": {
         "summary": "Encerrar viagem",
         "description": "Envia a viagem para `aguardando_aprovacao`, grava end_date e salva "
-        "o resumo consolidado. Despesas em processamento ou revisão impedem o envio.",
+        "o resumo consolidado. Viagem sem despesas e despesas em processamento ou revisão "
+        "impedem o envio (`409`). Só o colaborador dono da viagem a encerra.",
         "response_model": TripCloseResponse,
         "responses": {
             401: UNAUTHORIZED,
             403: TENANT_SUSPENDED,
             404: TRIP_NOT_FOUND,
-            409: TRIP_CLOSED,
+            409: _error(
+                "A viagem já foi encerrada, não tem despesas (\"Viagem sem despesas não pode "
+                "ser enviada para aprovação\"), tem despesa rejeitada ou tem despesas em "
+                "processamento ou revisão.",
+                "Viagem encerrada",
+            ),
             422: VALIDATION,
         },
     },

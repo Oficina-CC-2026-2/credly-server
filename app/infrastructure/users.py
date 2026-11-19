@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.users import (
     ANONYMIZED_NAME,
+    LastActiveAdmin,
     ManagedUserNotFound,
     UserAlreadyAnonymized,
     UserStillActive,
@@ -14,6 +15,11 @@ from app.application.users import (
 )
 from app.db.postgres.models import Invitation, InvitationStatus, User, UserRole
 from app.infrastructure.security import hash_password
+
+
+def _revoke_sessions(user: User) -> None:
+    """Invalida access e refresh tokens já emitidos para o usuário (ver User.token_version)."""
+    user.token_version = (user.token_version or 0) + 1
 
 
 class SqlAlchemyUserManagementRepository:
@@ -45,17 +51,43 @@ class SqlAlchemyUserManagementRepository:
             raise ManagedUserNotFound("Usuário não encontrado")
         return user
 
+    async def _refuse_if_last_admin(self, tenant_id: UUID, user_id: UUID) -> None:
+        """Recusa tirar o único admin ativo do tenant (desativar ou rebaixar).
+
+        Trava todos os admins ativos, em ordem de id, antes de ler o alvo: dois admins
+        que se desativam ao mesmo tempo se serializam, e um deles vê o outro já inativo.
+        """
+        admins = list(await self.session.scalars(
+            select(User.id)
+            .where(User.tenant_id == tenant_id, User.role == UserRole.admin,
+                   User.is_active.is_(True))
+            .order_by(User.id)
+            .with_for_update()
+        ))
+        if admins == [user_id]:
+            await self.session.rollback()  # libera os locks
+            raise LastActiveAdmin(
+                "O tenant precisa de ao menos um admin ativo; "
+                "promova outro usuário a admin antes"
+            )
+
     async def update(self, tenant_id: UUID, user_id: UUID, changes: dict) -> User:
+        if "role" in changes and UserRole(changes["role"]) != UserRole.admin:
+            await self._refuse_if_last_admin(tenant_id, user_id)
         user = await self._locked(tenant_id, user_id)
         for field, value in changes.items():
+            if field == "role" and UserRole(value) != user.role:
+                _revoke_sessions(user)  # o papel vai nas claims: tokens antigos deixam de valer
             setattr(user, field, UserRole(value) if field == "role" else value)
         await self.session.commit()
         await self.session.refresh(user)
         return user
 
     async def deactivate(self, tenant_id: UUID, user_id: UUID) -> User:
+        await self._refuse_if_last_admin(tenant_id, user_id)
         user = await self._locked(tenant_id, user_id)
         user.is_active = False
+        _revoke_sessions(user)
         await self.session.commit()
         await self.session.refresh(user)
         return user
@@ -84,6 +116,7 @@ class SqlAlchemyUserManagementRepository:
         user.manager_id = None
         # Senha aleatória descartada: a conta não volta a ser acessível.
         user.hashed_password = hash_password(secrets.token_urlsafe(32))
+        _revoke_sessions(user)
 
         # Convites guardam e-mail e nome do titular.
         result = await self.session.execute(

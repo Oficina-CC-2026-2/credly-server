@@ -148,6 +148,34 @@ class Invitation(Base):
     )
 
 
+class PasswordResetToken(Base):
+    """Token de recuperação de senha: só o hash SHA-256 é guardado, uso único, expira em 1 h."""
+
+    __tablename__ = "password_reset_token"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["user.tenant_id", "user.id"],
+            name="fk_password_reset_tenant_user",
+            ondelete="CASCADE",
+        ),
+        Index("ix_password_reset_tenant_user", "tenant_id", "user_id"),
+    )
+
+
 class User(Base):
     __tablename__ = "user"
 
@@ -179,6 +207,12 @@ class User(Base):
     pix_key_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
 
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # Sobe a cada evento que invalida as sessões (troca de senha, desativação,
+    # mudança de papel, anonimização). Vai nos tokens (claim "tv"); token com
+    # versão diferente da gravada aqui é recusado.
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -336,6 +370,12 @@ class Trip(Base):
     # S6-06: instantes do envio (S5-07) e da decisão (S5-08) para o tempo médio de aprovação.
     submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Quem decidiu e por quê, para a API devolver sem consultar a trilha de auditoria (Mongo).
+    # Sem FK: um segundo caminho para "user" tornaria ambíguo o relationship Trip.user.
+    rejection_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    decided_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
 
     tenant: Mapped["Tenant"] = relationship(
         "Tenant", back_populates="trips", overlaps="trips,user"

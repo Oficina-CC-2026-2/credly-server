@@ -100,6 +100,7 @@ class MonthlySpendingItem(BaseModel):
     month: str
     total_amount: Decimal
     by_category: list[MonthlyCategoryAmountItem] = Field(default_factory=list)
+    expense_count: int = 0
 
 
 class PendingApprovalTripItem(BaseModel):
@@ -174,7 +175,8 @@ class RecalculateForecastsRequest(BaseModel):
 
 
 async def get_analytics_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
-    session_maker = getattr(request.app.state, "sessions", None) or async_session_factory
+    # Mesma sessão com RLS das viagens (ver trips.session); nunca o engine do lifespan.
+    session_maker = getattr(request.app.state, "tenant_sessions", None) or async_session_factory
     async with session_maker() as session:
         yield session
 
@@ -200,6 +202,16 @@ async def require_manager(
 
 
 Manager = Annotated[AuthenticatedUser, Depends(require_manager)]
+
+
+async def require_forecast_admin(user: Manager) -> AuthenticatedUser:
+    """Recalcular grava previsões do tenant: `financeiro` é só leitura (como em /trips)."""
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Apenas admin recalcula as previsões")
+    return user
+
+
+ForecastAdmin = Annotated[AuthenticatedUser, Depends(require_forecast_admin)]
 AnalyticsSession = Annotated[AsyncSession, Depends(trips_session)]
 
 router = APIRouter(prefix="/analytics", tags=["Dashboard do Gestor e Módulo Preditivo"])
@@ -291,8 +303,11 @@ async def read_manager_dashboard(
         months=months,
         horizon_months=horizon_months,
     )
+    return _unified_dashboard(data, now)
 
-    # Popula também os campos do formato S6-06 a partir dos dados agregados
+
+def _unified_dashboard(data: dict, now: datetime) -> ManagerDashboardResponse:
+    """Popula também os campos do formato S6-06 a partir dos dados preditivos agregados."""
     by_category_totals = [
         DashboardCategoryTotal(
             category_id=cat["category_id"],
@@ -306,7 +321,7 @@ async def read_manager_dashboard(
         DashboardMonthTotal(
             month=m["month"],
             amount=m["total_amount"],
-            expense_count=sum(1 for _ in m.get("by_category", [])),
+            expense_count=m.get("expense_count", 0),
         )
         for m in data.get("spending_by_month", [])
     ]
@@ -378,9 +393,14 @@ async def list_category_forecasts(
     "/forecasts/recalculate",
     response_model=ManagerDashboardResponse,
     status_code=status.HTTP_200_OK,
+    responses={
+        401: UNAUTHORIZED,
+        403: _error("Apenas admin recalcula (financeiro é só leitura).",
+                    "Apenas admin recalcula as previsões"),
+    },
 )
 async def recalculate_category_forecasts(
-    user: Manager,
+    user: ForecastAdmin,
     session: AnalyticsSession,
     body: RecalculateForecastsRequest | None = None,
 ) -> ManagerDashboardResponse:
@@ -400,4 +420,4 @@ async def recalculate_category_forecasts(
         months=req.window_months,
         horizon_months=req.horizon_months,
     )
-    return ManagerDashboardResponse(**data)
+    return _unified_dashboard(data, datetime.now(timezone.utc))

@@ -65,12 +65,15 @@ def test_service_reuses_invitation_with_tenant_and_role():
             pass
         else:
             raise AssertionError("admin atribuiu super_admin")
-        try:
-            await service.invite(TENANT_A, "financeiro@empresa.com", "financeiro")
-        except InvalidManagedRole:
-            pass
-        else:
-            raise AssertionError("admin atribuiu role fora do contrato admin/user")
+        await service.invite(TENANT_A, "financeiro@empresa.com", "financeiro")
+        assert invitations.calls[-1] == (TENANT_A, "financeiro@empresa.com", "financeiro")
+        for outside_contract in ("gestor", "colaborador", "super_admin"):
+            try:
+                await service.invite(TENANT_A, "x@empresa.com", outside_contract)
+            except InvalidManagedRole:
+                pass
+            else:
+                raise AssertionError(f"admin atribuiu role fora do contrato: {outside_contract}")
         users.existing = object()
         try:
             await service.invite(TENANT_A, "pessoa@empresa.com", "user")

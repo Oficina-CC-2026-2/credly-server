@@ -9,6 +9,7 @@ from app.modules.policies.engine import (
     RuleInput,
     RuleType,
     evaluate,
+    evaluate_with_rules,
 )
 
 
@@ -19,6 +20,7 @@ def policy_input_from(persisted: Any) -> PolicyInput:
             category_id=rule.category_id,
             tipo=RuleType(rule.tipo.value),
             valor=rule.valor,
+            id=getattr(rule, "id", None),
         )
         for rule in persisted.rules
     ))
@@ -91,6 +93,13 @@ class PolicyVersionService:
     ):
         self.repository = repository
         self.audit_collection = audit_collection
+
+    async def _annotate_rule_version(self, rule: Any, tenant_id: UUID):
+        policy = await self.repository.get_policy(rule.policy_id, tenant_id)
+        # A response keeps the rule shape, while the HTTP layer exposes the
+        # resulting policy version through X-Policy-Version.
+        setattr(rule, "_policy_version", policy.versao)
+        return rule
 
     async def _audit(
         self,
@@ -191,6 +200,7 @@ class PolicyVersionService:
         self, policy_id: UUID, tenant_id: UUID, user_id: UUID, values: dict[str, Any]
     ):
         created = await self.repository.create_rule(policy_id, tenant_id, values)
+        created = await self._annotate_rule_version(created, tenant_id)
         await self._audit(
             user_id=user_id,
             tenant_id=tenant_id,
@@ -210,6 +220,7 @@ class PolicyVersionService:
         updated = await self.repository.update_rule(
             policy_id, rule_id, tenant_id, values
         )
+        updated = await self._annotate_rule_version(updated, tenant_id)
         await self._audit(
             user_id=user_id,
             tenant_id=tenant_id,
@@ -222,7 +233,7 @@ class PolicyVersionService:
 
     async def delete_rule(
         self, policy_id: UUID, rule_id: UUID, tenant_id: UUID, user_id: UUID
-    ) -> None:
+    ) -> tuple[UUID, int]:
         before_rule = await self.repository.get_rule(policy_id, rule_id, tenant_id)
         antes = rule_snapshot(before_rule)
         affected_policy_id = await self.repository.delete_rule(
@@ -236,6 +247,8 @@ class PolicyVersionService:
             antes=antes,
             depois=None,
         )
+        resulting_policy = await self.repository.get_policy(affected_policy_id, tenant_id)
+        return affected_policy_id, resulting_policy.versao
 
     async def policy_for_expense_date(self, tenant_id: UUID, expense_date: date):
         return await self.repository.get_effective_policy(tenant_id, expense_date)
@@ -259,3 +272,14 @@ class PolicyVersionService:
         """S3-15: avalia uma despesa hipotética sem gravar nem auditar nada."""
         persisted = await self.repository.get_policy(policy_id, tenant_id)
         return evaluate(expense, trip_expenses, policy_input_from(persisted))
+
+    async def simulate_detailed(
+        self,
+        policy_id: UUID,
+        tenant_id: UUID,
+        expense: ExpenseInput,
+        trip_expenses: tuple[ExpenseInput, ...] | list[ExpenseInput] = (),
+    ):
+        """Como ``simulate``, mais o desfecho de cada regra aplicada (resultado, regras)."""
+        persisted = await self.repository.get_policy(policy_id, tenant_id)
+        return evaluate_with_rules(expense, trip_expenses, policy_input_from(persisted))

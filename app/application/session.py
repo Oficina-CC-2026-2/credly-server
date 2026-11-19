@@ -32,6 +32,27 @@ class UserByIdRepository(Protocol):
 
 
 @dataclass(frozen=True)
+class SessionState:
+    """Estado atual do usuário no banco, usado para validar um token já emitido."""
+
+    user_id: UUID
+    tenant_id: UUID | None
+    role: str
+    is_active: bool
+    token_version: int
+    tenant_status: str | None
+
+    @property
+    def tenant_suspended(self) -> bool:
+        return self.tenant_id is not None and self.tenant_status in (None, "suspenso")
+
+
+class UserSessionRepository(Protocol):
+    async def find_state(self, user_id: UUID, tenant_id: UUID | None) -> SessionState | None:
+        """Uma consulta indexada (usuário + tenant); None se o usuário não existe ou não é do tenant."""
+
+
+@dataclass(frozen=True)
 class MeResponse:
     id: UUID
     name: str
@@ -46,11 +67,23 @@ class InvalidRefreshToken(Exception):
 
 
 class RefreshSession:
-    """Exchange a valid, non-revoked refresh token for a new access token."""
+    """Exchange a valid, non-revoked refresh token for a new access token.
 
-    def __init__(self, tokens: TokenRefresher, denylist: TokenRevocationStore):
+    O usuário é relido a cada renovação: conta desativada, tenant suspenso ou
+    `token_version` diferente da do token (troca de senha, mudança de papel,
+    anonimização) invalidam o refresh token. O papel do novo access token vem do
+    banco, não das claims antigas.
+    """
+
+    def __init__(
+        self,
+        tokens: TokenRefresher,
+        denylist: TokenRevocationStore,
+        users: UserSessionRepository,
+    ):
         self.tokens = tokens
         self.denylist = denylist
+        self.users = users
 
     async def execute(self, refresh_token: str) -> str:
         try:
@@ -62,14 +95,23 @@ class RefreshSession:
         if not jti or await self.denylist.is_revoked(jti):
             raise InvalidRefreshToken()
 
-        # Rebuild a minimal AuthUser from claims to create new access token
-        from app.domain.auth import AuthUser
+        tenant_id = UUID(claims["tenant_id"]) if claims.get("tenant_id") else None
+        state = await self.users.find_state(UUID(claims["sub"]), tenant_id)
+        if (
+            state is None
+            or not state.is_active
+            or state.tenant_suspended
+            or state.token_version != claims.get("tv", 0)
+        ):
+            raise InvalidRefreshToken()
+
         user = AuthUser(
-            id=UUID(claims["sub"]),
-            tenant_id=UUID(claims["tenant_id"]) if claims.get("tenant_id") else None,
-            role=claims["role"],
+            id=state.user_id,
+            tenant_id=state.tenant_id,
+            role=state.role,
             is_active=True,
             password_hash="",
+            token_version=state.token_version,
         )
         return self.tokens.create_access_token(user)
 

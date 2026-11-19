@@ -449,8 +449,9 @@ def test_email_sender_selection_and_smtp_message(monkeypatch):
         def __exit__(self, *exc):
             return False
 
-        def starttls(self):
+        def starttls(self, *, context=None):
             calls["tls"] = True
+            calls["tls_context"] = context
 
         def login(self, user, password):
             calls["login"] = (user, password)
@@ -459,11 +460,20 @@ def test_email_sender_selection_and_smtp_message(monkeypatch):
             calls["message"] = message
 
     monkeypatch.setattr("app.infrastructure.notifications.smtplib.SMTP", FakeSMTP)
+    # M7: o STARTTLS recebe o contexto de `ssl.create_default_context()` (valida cadeia e nome do
+    # servidor); sem contexto o smtplib usaria o stdlib sem checagem. Um sentinela evita depender
+    # da configuração do OpenSSL do host para criar o contexto real.
+    verifying_context = object()
+    monkeypatch.setattr(
+        "app.infrastructure.notifications.ssl.create_default_context",
+        lambda *args, **kwargs: verifying_context,
+    )
     import asyncio
 
     asyncio.run(sender.send(to="ana@a.com", subject="Assunto", body="Corpo"))
     assert calls["server"] == ("smtp.example.com", 2525, 10)
     assert calls["tls"] is True
+    assert calls["tls_context"] is verifying_context
     assert calls["login"] == ("credly", "segredo")
     assert calls["message"]["To"] == "ana@a.com"
     assert calls["message"]["From"] == "Credly <no@credly.com>"

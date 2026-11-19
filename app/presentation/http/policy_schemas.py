@@ -6,9 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.db.postgres.models import PolicyRuleType
-
-
-Money = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+from app.presentation.http.money import Money
 PolicyName = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
@@ -106,10 +104,25 @@ class SimulationRequest(BaseModel):
     ] | None = None
 
 
+class AppliedRuleResponse(BaseModel):
+    """Regra da categoria da despesa e o que ela decidiu na simulação."""
+
+    id: str = Field(description="Id da regra na política; sintético só se a regra não tiver id.")
+    label: str
+    outcome: Literal["Aprovada", "Alerta", "Violada"]
+
+
 class SimulationResponse(BaseModel):
     status: Literal["conforme", "alerta", "violacao"]
     reasons: list[str]
-    warnings: list[str] = []
-    violations: list[str] = []
-    applied_rules: list[dict] = []
+    warnings: list[str] = Field(
+        default=[], description="Motivos das regras que geraram alerta."
+    )
+    violations: list[str] = Field(
+        default=[], description="Motivos das regras violadas."
+    )
+    applied_rules: list[AppliedRuleResponse] = Field(
+        default=[],
+        description="Todas as regras da categoria da despesa avaliadas, com o desfecho de cada uma.",
+    )
     persisted: Literal[False] = False

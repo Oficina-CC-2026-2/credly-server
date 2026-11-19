@@ -58,6 +58,7 @@ class TokenService:
             "tenant_id": str(user.tenant_id) if user.tenant_id is not None else None,
             "role": user.role, "type": kind, "iat": now, "exp": now + lifetime,
             "iss": self.issuer, "aud": self.audience, "jti": str(uuid4()),
+            "tv": user.token_version,
         }
         self._validate_identity(claims)
         return jwt.encode(claims, self._secret, algorithm="HS256")
@@ -115,4 +116,6 @@ class TokenService:
             raise TokenClaimsError("Token timestamps must be integers")
         if claims["exp"] <= claims["iat"]:
             raise TokenClaimsError("Invalid token lifetime")
+        if "tv" in claims and (type(claims["tv"]) is not int or claims["tv"] < 0):
+            raise TokenClaimsError("Invalid token version")
         return claims

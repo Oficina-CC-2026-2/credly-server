@@ -1,12 +1,22 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+JWT_SECRET_PLACEHOLDER_PREFIX = "change-me"
+# Segredos que já foram versionados no .env.example: públicos, valem só em development.
+PUBLISHED_JWT_SECRETS = frozenset({
+    "SROmwJq3F7RJQVumWCF3lDoxUUtXjqRLsQzwvSVhPXa3tfQo5eTnK5zYrWBOV37w",
+})
+
+
+def is_public_jwt_secret(secret: str) -> bool:
+    return secret.lower().startswith(JWT_SECRET_PLACEHOLDER_PREFIX) or secret in PUBLISHED_JWT_SECRETS
 
 
 class Settings(BaseSettings):
-    app_name: str = "Credly Server"
+    app_name: str = "Credly API - Gestão de Viagens e Despesas"
     app_version: str = "0.1.0"
     environment: Literal["development", "test", "production"] = "development"
     database_url: SecretStr | None = None
@@ -20,6 +30,9 @@ class Settings(BaseSettings):
     refresh_token_ttl_seconds: int = Field(default=604800, ge=300)
     invitation_ttl_hours: int = Field(default=72, ge=1, le=720)
     invitation_acceptance_url: str = "http://localhost:5173/accept-invite"
+    # Base pública do painel; o link de recuperação de senha é <frontend_url>/redefinir-senha.
+    frontend_url: str = "http://localhost:5173"
+    password_reset_ttl_minutes: int = Field(default=60, ge=5, le=1440)
     mongo_url: SecretStr = SecretStr("mongodb://localhost:27017")
     mongo_db: str = "credly"
     object_storage_endpoint: str = "http://localhost:9000"
@@ -43,6 +56,12 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = "http://localhost:8081,http://127.0.0.1:8081"
     security_hsts_enabled: bool = False
     seed_password: SecretStr = SecretStr("123456")
+    # Libera os seeds de demonstração num ambiente marcado como produção (só a homologação).
+    allow_demo_seed: bool = False
+
+    @property
+    def password_reset_url(self) -> str:
+        return f"{self.frontend_url.rstrip('/')}/redefinir-senha"
 
     @property
     def cors_origins(self) -> list[str]:
@@ -54,6 +73,18 @@ class Settings(BaseSettings):
         if value is not None and len(value.get_secret_value().encode()) < 32:
             raise ValueError("JWT secret must contain at least 32 bytes")
         return value
+
+    @model_validator(mode="after")
+    def refuse_public_jwt_secret(self) -> "Settings":
+        """O segredo de exemplo do .env.example (e o que já foi publicado) só vale em development."""
+        if self.jwt_secret is not None and self.environment != "development":
+            secret = self.jwt_secret.get_secret_value()
+            if is_public_jwt_secret(secret):
+                raise ValueError(
+                    "JWT_SECRET_KEY de exemplo não é aceito fora de development; "
+                    "gere um segredo próprio (python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+                )
+        return self
 
     # PostgreSQL (Banco de Dados para o Multi-tenant)
     postgres_user: str = "credly"

@@ -1,7 +1,10 @@
 """S6-05 · Dados de demonstração para homologação, demo e dashboard.
 
 Cria 2 tenants fictícios, cada um com usuários, categorias, a política padrão e
-6 meses de viagens encerradas com despesas, notas e avaliação real da política.
+6 meses de viagens com despesas, notas e avaliação real da política. As viagens
+usam o fluxo real de aprovação (`Trip.status` + `submitted_at`/`decided_at`/
+`decided_by_user_id`/`rejection_reason`): aguardando_aprovacao, aprovada, rejeitada
+e aberta, com as despesas no estado que o fluxo deixaria.
 
 Uso (na raiz do credly-server):
 
@@ -79,11 +82,19 @@ SENHA_PADRAO = os.getenv("CREDLY_SEED_DEMO_PASSWORD", "Credly@Demo2026")
 NAMESPACE = UUID("6f1c2b8e-5d4a-4c1e-9a7b-3e2f1d0c9b8a")
 CATEGORIA_AEREA = "Passagem aérea"  # categoria extra, sem regra na política padrão
 
-# Aprovação (S5-07/S5-08 + S6-06): quando Trip tiver submitted_at/decided_at, as
-# viagens mais recentes de cada tenant ficam aguardando aprovação e as demais são
-# decididas. A rejeição sai do id da viagem para não alterar a sequência do random.
+# Aprovação (S5-07/S5-08/S5-14): as viagens enviadas mais recentemente de cada tenant ficam
+# em `aguardando_aprovacao` (fila do gestor) e as demais são decididas pelo admin do tenant.
+# A rejeição sai do id da viagem para não alterar a sequência do random.
 PENDENTES_POR_TENANT = 4
 REJEITADA_A_CADA = 10
+# Viagens `aberta` (colaborador ainda registrando despesas), geradas depois das demais
+# para não mexer na sequência do random das viagens enviadas.
+ABERTAS_POR_TENANT = 2
+MOTIVOS_REJEICAO = (
+    "Despesa acima do limite da política sem justificativa. Ajuste e envie de novo.",
+    "Comprovante ilegível. Anexe uma nova foto da nota e reenvie a viagem.",
+    "Valor da nota não confere com o lançado. Corrija a despesa e reenvie.",
+)
 
 
 @dataclass(frozen=True)
@@ -194,6 +205,7 @@ def regras_padrao(tenant_id: UUID) -> PolicyInput:
 # ============================================================== geração (pura)
 def gerar(referencia: date, politicas: dict[UUID, PolicyInput], agora: datetime) -> dict[str, list[dict]]:
     """Monta todos os registros como dicts. Não toca no banco."""
+    hoje = referencia
     referencia = referencia.replace(day=1)
     inicio = _add_meses(referencia, -MESES)
     criado_base = _dt(_add_meses(referencia, -(MESES + 1)), 9)
@@ -219,7 +231,7 @@ def gerar(referencia: date, politicas: dict[UUID, PolicyInput], agora: datetime)
             dados["users"].append(u)
             return u
 
-        usuario(UserRole.admin, 0, "admin")
+        admin = usuario(UserRole.admin, 0, "admin")
         financeiros = [usuario(UserRole.financeiro, i, f"financeiro{i + 1}") for i in range(t.financeiros)]
         colaboradores = [
             usuario(UserRole.colaborador, i, "colaborador" if i == 0 else None,
@@ -241,32 +253,56 @@ def gerar(referencia: date, politicas: dict[UUID, PolicyInput], agora: datetime)
                 encerrada = _dt(fim + timedelta(days=rng.randint(1, 3)), rng.randint(9, 18), rng.choice((0, 15, 30, 45)))
                 aprovada = min(encerrada + timedelta(hours=rng.randint(3, 96)), agora - timedelta(hours=1))
                 trip_id = sid("trip", t.chave, n)
+                # `status` e os campos de aprovação entram em `_aplicar_aprovacao`.
                 dados["trips"].append(dict(
                     id=trip_id, tenant_id=t.id, user_id=colab["id"], origin_city=t.origem,
-                    start_date=ini, end_date=fim, status=TripStatus.encerrada,
+                    start_date=ini, end_date=fim,
                     created_at=_dt(ini - timedelta(days=rng.randint(3, 10)), 10),
-                    _destino=destino, _aprovador=colab["manager_id"], _aprovada_em=aprovada,
+                    _destino=destino, _decisor=admin["id"], _aprovada_em=aprovada,
                     _encerrada_em=encerrada,
                 ))
+                _gerar_despesas(dados, rng, t, cats, politica, trip_id, n, _itens(rng, ini, duracao, aereo))
 
-                anteriores: list[ExpenseInput] = []
-                for i, (cat, dia, valor) in enumerate(_itens(rng, ini, duracao, aereo)):
-                    exp_id = sid("expense", t.chave, n, i)
-                    entrada = ExpenseInput(cats[cat], cat, valor, dia, has_receipt=True)
-                    resultado = evaluate(entrada, anteriores, politica)
-                    anteriores.append(entrada)
-                    dados["expenses"].append(dict(
-                        id=exp_id, tenant_id=t.id, trip_id=trip_id, category_id=cats[cat], amount=valor,
-                        expense_date=dia, status="registrada", has_receipt=True,
-                        policy_status=resultado.status.value, policy_reasons=list(resultado.reasons),
-                        idempotency_key=sid("idem", t.chave, n, i),
-                    ))
-                    dados["receipts"].append(dict(
-                        id=sid("receipt", t.chave, n, i), tenant_id=t.id, expense_id=exp_id,
-                        object_key=f"{t.id}/receipts/{exp_id}.jpg", ocr_status=ReceiptOcrStatus.concluido,
-                        created_at=_dt(dia, rng.randint(8, 21), rng.randint(0, 59)),
-                    ))
+        # Viagens abertas: só as primeiras despesas, sem fim nem envio. Geradas depois das
+        # demais para não alterar o que o random já produziu para as viagens enviadas.
+        for k in range(ABERTAS_POR_TENANT):
+            colab = colaboradores[k % len(colaboradores)]
+            destino, aereo = DESTINOS[rng.randrange(len(DESTINOS))]
+            ini = hoje - timedelta(days=3 + 2 * k)
+            trip_id = sid("trip", t.chave, f"aberta-{k}")
+            dados["trips"].append(dict(
+                id=trip_id, tenant_id=t.id, user_id=colab["id"], origin_city=t.origem,
+                start_date=ini, end_date=None, created_at=_dt(ini, 10), _destino=destino,
+                **_campos_aprovacao(TripStatus.aberta),
+            ))
+            _gerar_despesas(dados, rng, t, cats, politica, trip_id, f"aberta-{k}",
+                            _itens(rng, ini, 2, aereo)[:3])
+
+    _aplicar_aprovacao(dados)
     return dados
+
+
+def _gerar_despesas(dados: dict[str, list[dict]], rng: random.Random, t: DemoTenant,
+                    cats: dict[str, UUID], politica: PolicyInput, trip_id: UUID, chave: Any,
+                    itens: list[tuple[str, date, Decimal]]) -> None:
+    """Despesas (com nota e avaliação da política) de uma viagem; todas `registrada`."""
+    anteriores: list[ExpenseInput] = []
+    for i, (cat, dia, valor) in enumerate(itens):
+        exp_id = sid("expense", t.chave, chave, i)
+        entrada = ExpenseInput(cats[cat], cat, valor, dia, has_receipt=True)
+        resultado = evaluate(entrada, anteriores, politica)
+        anteriores.append(entrada)
+        dados["expenses"].append(dict(
+            id=exp_id, tenant_id=t.id, trip_id=trip_id, category_id=cats[cat], amount=valor,
+            expense_date=dia, status="registrada", has_receipt=True,
+            policy_status=resultado.status.value, policy_reasons=list(resultado.reasons),
+            idempotency_key=sid("idem", t.chave, chave, i),
+        ))
+        dados["receipts"].append(dict(
+            id=sid("receipt", t.chave, chave, i), tenant_id=t.id, expense_id=exp_id,
+            object_key=f"{t.id}/receipts/{exp_id}.jpg", ocr_status=ReceiptOcrStatus.concluido,
+            created_at=_dt(dia, rng.randint(8, 21), rng.randint(0, 59)),
+        ))
 
 
 def _itens(rng: random.Random, ini: date, duracao: int, aereo: bool) -> list[tuple[str, date, Decimal]]:
@@ -309,23 +345,63 @@ async def _upsert(session: AsyncSession, modelo: type, linhas: list[dict]) -> No
     await session.flush()
 
 
-def _aplicar_aprovacao(trips: list[dict]) -> bool:
-    """Preenche status, envio e decisão quando Trip já tem esses campos. Devolve True se preencheu."""
-    if not hasattr(Trip, "decided_at"):
-        return False
-    pendentes = set()
-    for tenant_id in {v["tenant_id"] for v in trips}:
-        do_tenant = sorted((v for v in trips if v["tenant_id"] == tenant_id), key=lambda v: v["_encerrada_em"])
+def _campos_aprovacao(status: TripStatus, enviada: datetime | None = None,
+                      decidida: datetime | None = None, decisor: UUID | None = None,
+                      motivo: str | None = None) -> dict[str, Any]:
+    """Campos de aprovação da viagem no modelo real (S5-07/S5-08/S5-14).
+
+    `status` + `submitted_at`/`decided_at`/`decided_by_user_id`/`rejection_reason` são a fonte
+    da verdade. As colunas legadas `approval_status`/`closed_at`/`approved_at` seguem o
+    espelho que o próprio fluxo grava (close_trip e _apply_trip_decision).
+    """
+    legado = {TripStatus.aberta: "pendente", TripStatus.aguardando_aprovacao: "aguardando_aprovacao",
+              TripStatus.aprovada: "aprovada", TripStatus.rejeitada: "rejeitada"}
+    return dict(
+        status=status, submitted_at=enviada, decided_at=decidida, decided_by_user_id=decisor,
+        rejection_reason=motivo, approval_status=legado[status], closed_at=enviada,
+        approved_at=decidida if status == TripStatus.aprovada else None,
+    )
+
+
+def _aplicar_aprovacao(dados: dict[str, list[dict]]) -> None:
+    """Define o desfecho de cada viagem enviada e deixa as despesas coerentes com ele.
+
+    - as `PENDENTES_POR_TENANT` enviadas mais recentemente: `aguardando_aprovacao`, despesas
+      `registrada`;
+    - cerca de 1 em cada `REJEITADA_A_CADA` das demais: `rejeitada` pelo admin do tenant, com
+      motivo, a maior despesa `rejeitada` e as outras `aprovada`;
+    - o resto: `aprovada` pelo admin, com todas as despesas `aprovada`.
+    As viagens `aberta` já vêm prontas e ficam como estão.
+    """
+    enviadas = [v for v in dados["trips"] if "_encerrada_em" in v]
+    pendentes: set[UUID] = set()
+    for tenant_id in {v["tenant_id"] for v in enviadas}:
+        do_tenant = sorted((v for v in enviadas if v["tenant_id"] == tenant_id),
+                           key=lambda v: v["_encerrada_em"])
         pendentes.update(v["id"] for v in do_tenant[-PENDENTES_POR_TENANT:])
-    for v in trips:
-        v["submitted_at"] = v["_encerrada_em"]
+
+    despesas: dict[UUID, list[dict]] = defaultdict(list)
+    for d in dados["expenses"]:
+        despesas[d["trip_id"]].append(d)
+
+    for v in enviadas:
+        enviada = v["_encerrada_em"]
         if v["id"] in pendentes:
-            v["status"], v["decided_at"] = TripStatus("aguardando_aprovacao"), None
+            v.update(_campos_aprovacao(TripStatus.aguardando_aprovacao, enviada))
+            continue
+        decidida = max(v["_aprovada_em"], enviada)
+        if v["id"].int % REJEITADA_A_CADA == 0:
+            v.update(_campos_aprovacao(
+                TripStatus.rejeitada, enviada, decidida, v["_decisor"],
+                MOTIVOS_REJEICAO[v["id"].int % len(MOTIVOS_REJEICAO)],
+            ))
+            recusada = max(despesas[v["id"]], key=lambda d: (d["amount"], str(d["id"])))
+            for d in despesas[v["id"]]:
+                d["status"] = "rejeitada" if d is recusada else "aprovada"
         else:
-            rejeitada = v["id"].int % REJEITADA_A_CADA == 0
-            v["status"] = TripStatus("rejeitada" if rejeitada else "aprovada")
-            v["decided_at"] = max(v["_aprovada_em"], v["_encerrada_em"])
-    return True
+            v.update(_campos_aprovacao(TripStatus.aprovada, enviada, decidida, v["_decisor"]))
+            for d in despesas[v["id"]]:
+                d["status"] = "aprovada"
 
 
 async def _resetar(session: AsyncSession) -> None:
@@ -378,7 +454,6 @@ async def aplicar(engine: AsyncEngine, *, referencia: date | None = None, reseta
             u["hashed_password"] = hash_
         # financeiros/admin antes dos colaboradores (manager_id é auto-referência)
         dados["users"].sort(key=lambda u: u["manager_id"] is not None)
-        dados["_aprovacao_preenchida"] = [_aplicar_aprovacao(dados["trips"])]
 
         await _upsert(session, User, dados["users"])
         await _upsert(session, Trip, dados["trips"])
@@ -400,8 +475,11 @@ def _resumo(dados: dict[str, list[dict]]) -> str:
         for d in despesas:
             por_mes[mes_da_viagem[d["trip_id"]]] += d["amount"]
         alertas = sum(d["policy_status"] != EvaluationStatus.conforme.value for d in despesas)
+        por_status = {s: sum(v["status"].value == s for v in viagens) for s in
+                      ("aberta", "aguardando_aprovacao", "aprovada", "rejeitada")}
         linhas.append(f"\n{t.nome}: {len(usuarios)} usuários, {len(viagens)} viagens, "
                       f"{len(despesas)} despesas ({alertas} com alerta de política)")
+        linhas.append("   viagens: " + ", ".join(f"{n} {s}" for s, n in por_status.items()))
         for mes in sorted(por_mes):
             valor = f"{por_mes[mes]:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
             linhas.append(f"   {mes}  R$ {valor:>10}")
@@ -422,8 +500,12 @@ async def _main(argv: list[str] | None = None) -> None:
         print(_resumo(dados))
         return
 
+    from app.db.seed_guard import assert_demo_seed_allowed
     from app.infrastructure.settings import get_settings
 
+    # Produção recusa o seed de demonstração; a homologação (CREDLY_ALLOW_DEMO_SEED=1) só
+    # semeia com CREDLY_SEED_DEMO_PASSWORD forte, nunca com a senha padrão pública.
+    assert_demo_seed_allowed(password=os.getenv("CREDLY_SEED_DEMO_PASSWORD", ""))
     engine = create_async_engine(get_settings().async_database_url, hide_parameters=True)
     try:
         dados = await aplicar(engine, referencia=referencia, resetar=a.reset)
@@ -432,10 +514,7 @@ async def _main(argv: list[str] | None = None) -> None:
 
     print("Seed de demonstração aplicado (pode rodar de novo, não duplica).")
     print(_resumo(dados))
-    if not dados["_aprovacao_preenchida"][0]:
-        print("\n[aviso] Trip ainda não tem submitted_at/decided_at (S5-07/S5-08 + S6-06): as "
-              "viagens ficaram 'encerrada'. Rode de novo depois dessas migrations.")
-    print(f"\nLogins (senha de todos: {SENHA_PADRAO!r} ou CREDLY_SEED_DEMO_PASSWORD):")
+    print("\nLogins (senha de todos: a de CREDLY_SEED_DEMO_PASSWORD; sem ela, a de demonstração do README):")
     for t in TENANTS:
         print(f"   admin@{t.dominio}   financeiro1@{t.dominio}   colaborador@{t.dominio}")
 

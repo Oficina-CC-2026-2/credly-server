@@ -109,4 +109,7 @@ def test_s4_01_seed_contains_one_trip_for_each_fictitious_tenant() -> None:
     assert '40000000-0000-0000-0000-000000000001' in source
     assert '40000000-0000-0000-0000-000000000002' in source
     assert "TripStatus.aberta" in source
-    assert "TripStatus.encerrada" in source
+    # As viagens decididas ou enviadas usam o fluxo real; `encerrada` é só o formato legado.
+    assert "TripStatus.aprovada" in source
+    assert "TripStatus.aguardando_aprovacao" in source
+    assert "TripStatus.encerrada" not in source

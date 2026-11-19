@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.db.postgres.models import Base, Expense, ExpenseCategory, Tenant, Trip, User
@@ -233,16 +234,39 @@ async def test_approval_queue_shows_trip_only_to_the_right_approver():
                 start_date=date(2026, 11, 1),
             )
         )
+        await database.flush()
+        category = await database.scalar(select(ExpenseCategory.id))
+        database.add(
+            Expense(
+                id=uuid4(),
+                tenant_id=tenant_id,
+                trip_id=own_trip_id,
+                category_id=category,
+                amount="12.00",
+                expense_date=date(2026, 11, 2),
+                status="registrada",
+            )
+        )
         await database.commit()
     own_close = await client.patch(
         f"/trips/{own_trip_id}/close", json={"end_date": "2026-11-02"}
     )
     assert own_close.status_code == 200
 
-    # A viagem do colaborador também é enviada (admin pode encerrar viagens do tenant).
+    # A viagem do colaborador só pode ser enviada pelo próprio dono.
+    async with sessions() as database:
+        collaborator_id = await database.scalar(
+            select(Trip.user_id).where(Trip.id == trip_id)
+        )
+
+    async def trip_owner():
+        return AuthenticatedUser(id=collaborator_id, tenant_id=tenant_id, role="colaborador")
+
+    app.dependency_overrides[get_current_user] = trip_owner
     sent = await client.patch(f"/trips/{trip_id}/close", json={"end_date": "2026-11-03"})
     assert sent.status_code == 200
 
+    app.dependency_overrides[get_current_user] = tenant_admin
     queue = await client.get("/approvals/trips")
     assert queue.status_code == 200
     body = queue.json()
