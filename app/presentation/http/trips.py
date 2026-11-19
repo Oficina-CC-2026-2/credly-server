@@ -162,6 +162,19 @@ def _blocks_submission(expense: Expense) -> bool:
         return True
     receipt = expense.__dict__.get("receipt")
     return receipt is not None and receipt.ocr_status in _OCR_IN_PROGRESS
+
+
+def _owner_write_error(user: AuthenticatedUser, owner_id: UUID, action: str) -> None:
+    if owner_id == user.id:
+        return
+    if user.role in TRIP_READ_ALL_ROLES:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"Apenas o dono da viagem pode {action}",
+        )
+    raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+
+
 def _expense_audit_snapshot(expense: Expense) -> dict[str, object]:
     return {
         "id": expense.id,
@@ -589,8 +602,7 @@ async def close_trip(
     if trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
-    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    _owner_write_error(user, trip.user_id, "encerrá-la")
 
     if trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
@@ -606,6 +618,18 @@ async def close_trip(
             .where(Expense.trip_id == trip.id, Expense.tenant_id == user.tenant_id)
         )
     ).all()
+
+    if not expenses:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Viagem sem despesas não pode ser enviada para aprovação",
+        )
+
+    if any(expense.status == "rejeitada" for expense in expenses):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Há despesa rejeitada; corrija ou exclua antes de reenviar",
+        )
 
     # S5-07: a viagem só segue para aprovação sem despesas em processamento ou revisão.
     if any(_blocks_submission(expense) for expense in expenses):
@@ -672,8 +696,9 @@ async def close_trip(
     description="Só o colaborador dono, e só para viagem `rejeitada`: volta para `aberta` "
     "(sem `end_date`, `submitted_at` e `decided_*`) para o colaborador corrigir e enviar de novo "
     "por `PATCH /trips/{id}/close`. O motivo da rejeição (`rejection_reason`) fica na viagem "
-    "até o novo envio. Despesas já aprovadas ou rejeitadas voltam a `registrada` para nova "
-    "análise. A reabertura entra na trilha de auditoria; sem a trilha (`503`), nada muda.",
+    "até o novo envio. Despesas aprovadas voltam a `registrada`, mas despesas rejeitadas "
+    "continuam `rejeitada` até o dono alterá-las ou excluí-las. A reabertura entra na trilha "
+    "de auditoria; sem a trilha (`503`), nada muda.",
     responses={
         403: {"description": "Admin ou financeiro tentando reabrir viagem de outra pessoa"},
         404: {"description": "Viagem não existe, é de outro tenant ou de outro colaborador"},
@@ -715,7 +740,13 @@ async def reopen_trip(
             )
         )
     ).all()
-    for expense in decided_expenses:
+    reopened_expenses = [
+        expense for expense in decided_expenses if expense.status == "aprovada"
+    ]
+    rejected_expenses = [
+        expense for expense in decided_expenses if expense.status == "rejeitada"
+    ]
+    for expense in reopened_expenses:
         expense.status = "registrada"
     trip.status = TripStatus.aberta
     trip.end_date = None
@@ -736,7 +767,11 @@ async def reopen_trip(
         action="reabertura",
         reason=None,
         antes=before,
-        depois={**_trip_audit_snapshot(trip), "despesas_reabertas": len(decided_expenses)},
+        depois={
+            **_trip_audit_snapshot(trip),
+            "despesas_reabertas": len(reopened_expenses),
+            "despesas_rejeitadas_mantidas": len(rejected_expenses),
+        },
     )
     await db.commit()
     await db.refresh(trip)
@@ -1303,8 +1338,7 @@ async def create_expense(
     if trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
-    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
+    _owner_write_error(user, trip.user_id, "adicionar despesas")
 
     async def existing_idempotent_expense() -> Expense | None:
         return await db.scalar(
@@ -1431,7 +1465,12 @@ async def update_expense(
     if expense is None or expense.trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
-    if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
+    if expense.trip.user_id != user.id:
+        if user.role in TRIP_READ_ALL_ROLES:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Apenas o dono da viagem pode editar a despesa",
+            )
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
     if expense.trip.status != TripStatus.aberta:
@@ -1453,6 +1492,16 @@ async def update_expense(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
 
     new_amount = body.amount if body.amount is not None else expense.amount
+    current_object_key = expense.receipt.object_key if expense.receipt is not None else None
+    changed = (
+        new_cat_id != expense.category_id
+        or new_amount != expense.amount
+        or new_date != expense.expense_date
+        or (
+            body.object_key is not None
+            and body.object_key != current_object_key
+        )
+    )
 
     if body.object_key is not None:
         expected_prefix = f"{user.tenant_id}/receipts/"
@@ -1505,6 +1554,8 @@ async def update_expense(
     expense.expense_date = new_date
     expense.policy_status = policy_status
     expense.policy_reasons = policy_reasons
+    if changed and expense.status in {"aprovada", "rejeitada"}:
+        expense.status = "registrada"
 
     current_receipt = expense.receipt
     await db.commit()
@@ -1535,7 +1586,12 @@ async def delete_expense(
     if expense is None or expense.trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
-    if user.role not in ("admin", "super_admin") and expense.trip.user_id != user.id:
+    if expense.trip.user_id != user.id:
+        if user.role in TRIP_READ_ALL_ROLES:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Apenas o dono da viagem pode excluir a despesa",
+            )
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Despesa não encontrada")
 
     if expense.trip.status != TripStatus.aberta:

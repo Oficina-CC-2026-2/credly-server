@@ -66,8 +66,28 @@ def test_reopened_trip_can_be_resubmitted_and_then_approved():
         assert (await s.client.patch(f"/trips/{trip_id}/close", json={})).status_code == 409
 
         assert (await s.client.post(f"/trips/{trip_id}/reopen")).status_code == 200
+        reopen_log = s.audit.logs[-1]
         detail = (await s.client.get(f"/trips/{trip_id}")).json()
-        assert [e["status"] for e in detail["expenses"]] == ["registrada"] * 3
+        assert sorted(e["status"] for e in detail["expenses"]) == [
+            "registrada", "registrada", "rejeitada"
+        ]
+
+        blocked = await s.client.patch(f"/trips/{trip_id}/close", json={"end_date": "2026-11-08"})
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"] == "Há despesa rejeitada; corrija ou exclua antes de reenviar"
+
+        unchanged = await s.client.patch(
+            f"/expenses/{s.expenses['t:1']}", json={"amount": "20.00"}
+        )
+        assert unchanged.status_code == 200
+        assert unchanged.json()["status"] == "rejeitada"
+
+        # Só uma mudança real feita pelo dono limpa a decisão da despesa e reavalia a política.
+        edited = await s.client.patch(
+            f"/expenses/{s.expenses['t:1']}", json={"amount": "21.00"}
+        )
+        assert edited.status_code == 200
+        assert edited.json()["status"] == "registrada"
 
         # nova data de término e novo envio: limpa a decisão anterior
         resubmitted = await s.client.patch(f"/trips/{trip_id}/close", json={"end_date": "2026-11-08"})
@@ -79,6 +99,8 @@ def test_reopened_trip_can_be_resubmitted_and_then_approved():
         s.act_as(ADMIN)
         approved = await s.client.post(f"/trips/{trip_id}/approve")
         assert approved.status_code == 200 and approved.json()["status"] == "aprovada"
+        assert reopen_log["depois"]["despesas_reabertas"] == 1
+        assert reopen_log["depois"]["despesas_rejeitadas_mantidas"] == 1
         await s.close()
 
     run(scenario())

@@ -78,6 +78,8 @@ async def _build_scenario():
         ("pending_new", HOTEL_ID, "20.00", date(2026, 11, 4), "registrada"),
         ("legacy_decided", FOOD_ID, "70.00", date(2026, 4, 10), "registrada"),  # fora do período
         ("other_tenant", FOOD_B_ID, "5000.00", date(2026, 10, 5), "registrada"),
+        # viagem aberta ainda fora de qualquer total; precisa de despesa para poder ser enviada
+        ("open", FOOD_ID, "15.00", date(2026, 9, 2), "registrada"),
     ]
     async with sessions() as database:
         database.add_all([
