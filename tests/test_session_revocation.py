@@ -53,6 +53,7 @@ async def environment():
     settings = Settings(jwt_secret=SECRET, _env_file=None)
     app = create_app(settings)
     app.state.sessions = sessions
+    app.state.tenant_sessions = sessions
     app.state.login_limiter = LoginRateLimiter(redis)
     app.state.login_use_case = build_login(settings, sessions, app.state.login_limiter)
     token_service = TokenService(SECRET)
