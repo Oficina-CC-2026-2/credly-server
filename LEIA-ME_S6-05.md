@@ -64,6 +64,6 @@ Rode depois do `alembic upgrade head`, com o mesmo usuário dono do banco que o 
 
 ## Pendências e combinados com o time
 
-1. **Aprovação (Samuel, S5-07/S5-08).** Hoje o `Trip` só tem `aberta`/`encerrada`. O seed já calcula quem aprovou (o financeiro do colaborador) e quando. Assim que a S5-08 criar os campos, basta ajustar `CAMPOS_APROVACAO` no topo do `seed_demo.py` e rodar de novo, e as viagens passam a sair aprovadas. Se a S5-08 guardar a aprovação em outra tabela ou na trilha de auditoria, me avisa que eu adapto.
+1. **Aprovação (S5-07/S5-08 + S6-06).** Quando `Trip` tiver `submitted_at`/`decided_at` (migration da S6-06, sobre a S5-08), o seed preenche sozinho: as 4 viagens enviadas mais recentemente de cada tenant ficam `aguardando_aprovacao`, cerca de 1 em cada 10 das demais fica `rejeitada` (escolhida pelo id, sem mudar o restante dos dados) e o resto `aprovada`. O envio é o instante de encerramento já gerado e a decisão, o instante de aprovação. Sem esses campos, as viagens continuam `encerrada`.
 2. **Imagens das notas (Renato, S5-10, e Artur, S6-07).** O `object_key` aponta para arquivos que não existem no MinIO/S3, então a URL pré-assinada vai dar 404 na tela de Detalhe. Se a demo precisar mostrar a imagem, dá para subir uma imagem genérica de nota para cada chave.
 3. **Mongo/OCR (Pignata, S5-03).** Quando o JSON do OCR passar a ser salvo no Mongo, dá para preencher o `mongo_ref_id` com um documento fictício.

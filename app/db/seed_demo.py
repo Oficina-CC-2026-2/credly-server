@@ -79,14 +79,11 @@ SENHA_PADRAO = os.getenv("CREDLY_SEED_DEMO_PASSWORD", "Credly@Demo2026")
 NAMESPACE = UUID("6f1c2b8e-5d4a-4c1e-9a7b-3e2f1d0c9b8a")
 CATEGORIA_AEREA = "Passagem aérea"  # categoria extra, sem regra na política padrão
 
-# Campos de aprovação: ainda não existem em Trip (chegam com S5-07/S5-08).
-# Quando o modelo ganhar esses atributos, o seed passa a preenchê-los sozinho.
-# Ajuste os nomes aqui para os que a S5-08 definir.
-CAMPOS_APROVACAO = {
-    "approval_status": "aprovada",   # valor fixo
-    "approved_by": "<aprovador>",    # placeholder -> id do financeiro
-    "approved_at": "<quando>",       # placeholder -> datetime da aprovação
-}
+# Aprovação (S5-07/S5-08 + S6-06): quando Trip tiver submitted_at/decided_at, as
+# viagens mais recentes de cada tenant ficam aguardando aprovação e as demais são
+# decididas. A rejeição sai do id da viagem para não alterar a sequência do random.
+PENDENTES_POR_TENANT = 4
+REJEITADA_A_CADA = 10
 
 
 @dataclass(frozen=True)
@@ -249,6 +246,7 @@ def gerar(referencia: date, politicas: dict[UUID, PolicyInput], agora: datetime)
                     start_date=ini, end_date=fim, status=TripStatus.encerrada,
                     created_at=_dt(ini - timedelta(days=rng.randint(3, 10)), 10),
                     _destino=destino, _aprovador=colab["manager_id"], _aprovada_em=aprovada,
+                    _encerrada_em=encerrada,
                 ))
 
                 anteriores: list[ExpenseInput] = []
@@ -311,14 +309,23 @@ async def _upsert(session: AsyncSession, modelo: type, linhas: list[dict]) -> No
     await session.flush()
 
 
-def _aplicar_aprovacao(trip: dict) -> bool:
-    """Preenche os campos de aprovação que já existirem em Trip. Devolve True se preencheu algum."""
-    preenchidos = False
-    for campo, valor in CAMPOS_APROVACAO.items():
-        if hasattr(Trip, campo):
-            trip[campo] = {"<aprovador>": trip["_aprovador"], "<quando>": trip["_aprovada_em"]}.get(valor, valor)
-            preenchidos = True
-    return preenchidos
+def _aplicar_aprovacao(trips: list[dict]) -> bool:
+    """Preenche status, envio e decisão quando Trip já tem esses campos. Devolve True se preencheu."""
+    if not hasattr(Trip, "decided_at"):
+        return False
+    pendentes = set()
+    for tenant_id in {v["tenant_id"] for v in trips}:
+        do_tenant = sorted((v for v in trips if v["tenant_id"] == tenant_id), key=lambda v: v["_encerrada_em"])
+        pendentes.update(v["id"] for v in do_tenant[-PENDENTES_POR_TENANT:])
+    for v in trips:
+        v["submitted_at"] = v["_encerrada_em"]
+        if v["id"] in pendentes:
+            v["status"], v["decided_at"] = TripStatus("aguardando_aprovacao"), None
+        else:
+            rejeitada = v["id"].int % REJEITADA_A_CADA == 0
+            v["status"] = TripStatus("rejeitada" if rejeitada else "aprovada")
+            v["decided_at"] = max(v["_aprovada_em"], v["_encerrada_em"])
+    return True
 
 
 async def _resetar(session: AsyncSession) -> None:
@@ -371,8 +378,7 @@ async def aplicar(engine: AsyncEngine, *, referencia: date | None = None, reseta
             u["hashed_password"] = hash_
         # financeiros/admin antes dos colaboradores (manager_id é auto-referência)
         dados["users"].sort(key=lambda u: u["manager_id"] is not None)
-        aprovacao = [_aplicar_aprovacao(v) for v in dados["trips"]]
-        dados["_aprovacao_preenchida"] = [any(aprovacao)]
+        dados["_aprovacao_preenchida"] = [_aplicar_aprovacao(dados["trips"])]
 
         await _upsert(session, User, dados["users"])
         await _upsert(session, Trip, dados["trips"])
@@ -427,8 +433,8 @@ async def _main(argv: list[str] | None = None) -> None:
     print("Seed de demonstração aplicado (pode rodar de novo, não duplica).")
     print(_resumo(dados))
     if not dados["_aprovacao_preenchida"][0]:
-        print("\n[aviso] Trip ainda não tem campos de aprovação (S5-07/S5-08): as viagens ficaram "
-              "'encerrada'. Quando a S5-08 entrar, ajuste CAMPOS_APROVACAO e rode de novo.")
+        print("\n[aviso] Trip ainda não tem submitted_at/decided_at (S5-07/S5-08 + S6-06): as "
+              "viagens ficaram 'encerrada'. Rode de novo depois dessas migrations.")
     print(f"\nLogins (senha de todos: {SENHA_PADRAO!r} ou CREDLY_SEED_DEMO_PASSWORD):")
     for t in TENANTS:
         print(f"   admin@{t.dominio}   financeiro1@{t.dominio}   colaborador@{t.dominio}")

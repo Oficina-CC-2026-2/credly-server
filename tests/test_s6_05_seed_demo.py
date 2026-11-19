@@ -3,6 +3,7 @@ idempotente e não usa dados pessoais reais."""
 import asyncio
 from datetime import date, datetime, timezone
 
+import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -48,11 +49,30 @@ def test_cria_dois_tenants_com_seis_meses_de_viagens_encerradas():
     assert cont["ReimbursementPolicy"] == 2
     assert cont["Trip"] == sum(t.viagens for t in seed_demo.TENANTS)
     assert cont["Expense"] == cont["Receipt"] > 0
-    assert all(t.status == TripStatus.encerrada and t.end_date < REFERENCIA for t in trips)
+    assert all(t.end_date < REFERENCIA for t in trips)
+    if not hasattr(Trip, "decided_at"):
+        assert all(t.status == TripStatus.encerrada for t in trips)
     meses = {(t.start_date.year, t.start_date.month) for t in trips}
     assert meses == {(2026, m) for m in range(5, 11)}  # maio a outubro
     assert {e.policy_status for e in expenses} <= {"conforme", "alerta"}
     assert any(e.policy_status == "alerta" for e in expenses)
+
+
+def test_preenche_envio_decisao_e_fila_quando_trip_tem_os_campos():
+    if not hasattr(Trip, "decided_at"):
+        pytest.skip("Trip sem submitted_at/decided_at (S5-07/S5-08 + S6-06)")
+    _, _, trips, _ = asyncio.run(_rodar([REFERENCIA]))
+    for tenant in seed_demo.TENANTS:
+        do_tenant = [t for t in trips if t.tenant_id == tenant.id]
+        pendentes = [t for t in do_tenant if t.status.value == "aguardando_aprovacao"]
+        decididas = [t for t in do_tenant if t.status.value in ("aprovada", "rejeitada")]
+        assert len(pendentes) == seed_demo.PENDENTES_POR_TENANT
+        assert len(pendentes) + len(decididas) == len(do_tenant)
+        assert any(t.status.value == "rejeitada" for t in decididas)
+        assert all(t.decided_at is None and t.submitted_at is not None for t in pendentes)
+        assert all(t.submitted_at <= t.decided_at for t in decididas)
+        # A fila é das viagens enviadas mais recentemente.
+        assert min(t.submitted_at for t in pendentes) >= max(t.submitted_at for t in decididas)
 
 
 def test_pode_rodar_de_novo_sem_duplicar():
