@@ -196,6 +196,9 @@ services:
   painel:
     image: ${CREDLY_WEB_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-web:homolog}
     restart: unless-stopped
+    environment:
+      # CSP do nginx do painel: libera as fotos das notas servidas pelo MinIO (URLs pré-assinadas)
+      CSP_EXTRA_ORIGINS: https://${S3_DOMAIN:?}
     networks: [edge]
     deploy:
       resources:
