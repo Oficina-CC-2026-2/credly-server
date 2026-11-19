@@ -669,9 +669,12 @@ async def close_trip(
 # --- S5-14: conformidade da viagem -------------------------------------------
 # Regra única, usada na fila (filtro SQL + motivo) e na aprovação em lote.
 
+REJECTED_EXPENSE_REASON = "Há despesa rejeitada"
+
+
 def _noncompliance_reason(expenses: list[Expense]) -> str | None:
     if any(e.status == "rejeitada" for e in expenses):
-        return "Há despesa rejeitada"
+        return REJECTED_EXPENSE_REASON
     if any(_blocks_submission(e) for e in expenses):
         return "Há despesa em processamento ou revisão"
     if any(e.policy_status in ("alerta", "violacao") for e in expenses):
@@ -853,6 +856,20 @@ async def _apply_trip_decision(
     )
 
 
+async def _refuse_trip_with_rejected_expense(trip: Trip, db: AsyncSession) -> None:
+    """Aprovação individual com a mesma regra da aprovação em lote para despesa rejeitada (409)."""
+    rejected = await db.scalar(
+        select(func.count(Expense.id)).where(
+            Expense.trip_id == trip.id,
+            Expense.tenant_id == trip.tenant_id,
+            Expense.status == "rejeitada",
+        )
+    )
+    if rejected:
+        await db.rollback()  # libera o lock da viagem
+        raise HTTPException(status.HTTP_409_CONFLICT, REJECTED_EXPENSE_REASON)
+
+
 async def _decide_trip(
     trip_id: UUID,
     decision: TripStatus,
@@ -864,6 +881,8 @@ async def _decide_trip(
     background: BackgroundTasks,
 ) -> TripResponse:
     trip = await _trip_for_decision(trip_id, user, db)
+    if decision == TripStatus.aprovada:
+        await _refuse_trip_with_rejected_expense(trip, db)
     await _apply_trip_decision(trip, decision, reason, user, db, audit)
     await db.commit()
     await db.refresh(trip)
@@ -884,6 +903,14 @@ async def _decide_trip(
     response_model=TripResponse,
     status_code=status.HTTP_200_OK,
     summary="Aprovar viagem",
+    description="Apenas `admin`, que não decide a própria viagem. `409` se a viagem não "
+    "está em `aguardando_aprovacao` ou se tem despesa rejeitada (mesma regra da aprovação em "
+    "lote: `Há despesa rejeitada`); nesse caso rejeite a viagem para o colaborador corrigi-la.",
+    responses={
+        403: {"description": "Não é admin do tenant ou é a própria viagem do gestor"},
+        404: {"description": "Viagem não existe neste tenant"},
+        409: {"description": "Fora da fila de aprovação ou com despesa rejeitada"},
+    },
 )
 async def approve_trip(
     trip_id: UUID,
