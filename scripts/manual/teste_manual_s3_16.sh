@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base_url="http://localhost:8000"
+base_url="${BASE_URL:-http://localhost:8000}"
+out_dir=$(mktemp -d)
+trap 'rm -rf "$out_dir"' EXIT
 
 login_response=$(curl --fail-with-body -sS -X POST "$base_url/auth/login" \
   -H "Content-Type: application/json" \
@@ -19,15 +21,15 @@ curl --fail-with-body -sS -X POST "$base_url/policies" \
   -H "Authorization: Bearer $access_token" \
   -H "Content-Type: application/json" \
   -d "{\"nome\":\"Política manual de auditoria\",\"versao\":$next_version,\"vigente_desde\":\"2030-01-01\",\"ativa\":false}" \
-  | tee nova-politica.json \
+  | tee "$out_dir/nova-politica.json" \
   | python -m json.tool
 
-policy_id=$(python -c 'import json; print(json.load(open("nova-politica.json"))["id"])')
+policy_id=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$out_dir/nova-politica.json")
 
 printf '\nPolítica criada: %s\n' "$policy_id"
 printf 'Registros de auditoria:\n'
 
 curl --fail-with-body -sS "$base_url/policies/$policy_id/audit" \
   -H "Authorization: Bearer $access_token" \
-  | tee auditoria.json \
+  | tee "$out_dir/auditoria.json" \
   | python -m json.tool
