@@ -1,7 +1,10 @@
 """Indicadores do Dashboard do Gestor (S6-06).
 
-Gastos contam despesas do tenant que não foram rejeitadas e que não pertencem a
-viagens rejeitadas. Não há moeda no modelo: todos os valores são BRL.
+Gastos (`amount`, `by_category`, `by_month`) contam só despesas não rejeitadas de
+viagens aprovadas, o mesmo critério do formato preditivo (sem from/to); viagens
+abertas, aguardando aprovação ou rejeitadas ficam de fora. O valor das viagens
+aguardando aprovação aparece separado, em `pending_approval`.
+Não há moeda no modelo: todos os valores são BRL.
 O tempo médio vai do envio da viagem (S5-07) à decisão (S5-08, aprovação ou
 rejeição); viagens sem os dois instantes, decididas antes da S6-06, ficam fora.
 Meses de colunas `timestamptz` são resolvidos em America/Sao_Paulo.
@@ -128,10 +131,20 @@ def resolve_period(first: str | None, last: str | None, now: datetime) -> Period
 
 
 def _counted_expenses(tenant_id: UUID):
+    """Gasto aprovado: despesas não rejeitadas de viagens `aprovada` (mesmo critério do formato preditivo)."""
     return (
         Expense.tenant_id == tenant_id,
         Expense.status != "rejeitada",
-        Trip.status != TripStatus.rejeitada,
+        Trip.status == TripStatus.aprovada,
+    )
+
+
+def _pending_expenses(tenant_id: UUID):
+    """Valor em análise: despesas não rejeitadas de viagens `aguardando_aprovacao`."""
+    return (
+        Expense.tenant_id == tenant_id,
+        Expense.status != "rejeitada",
+        Trip.status == TripStatus.aguardando_aprovacao,
     )
 
 
@@ -177,7 +190,7 @@ async def build_manager_dashboard(
     pending_count = await db.scalar(select(func.count(Trip.id)).where(*pending_filter)) or 0
     pending_amounts = dict((await db.execute(
         counted.add_columns(Trip.id, func.sum(Expense.amount))
-        .where(*_counted_expenses(tenant_id), Trip.status == TripStatus.aguardando_aprovacao)
+        .where(*_pending_expenses(tenant_id))
         .group_by(Trip.id)
     )).all())
     oldest_rows = (await db.execute(

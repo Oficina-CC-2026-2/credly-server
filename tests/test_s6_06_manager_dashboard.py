@@ -144,17 +144,16 @@ async def test_dashboard_aggregates_spending_pending_and_approval_time():
     body = response.json()
     assert body["period"] == {"start": "2026-06", "end": "2026-11", "timezone": "America/Sao_Paulo"}
     assert body["currency"] == "BRL"
-    # Sem a despesa rejeitada (50), a viagem rejeitada (999), o mês fora do período (70)
-    # e o outro tenant (5000).
-    assert body["amount"] == "160.00"
-    assert body["expense_count"] == 4
+    # Só viagens aprovadas: ficam de fora a despesa rejeitada (50), a viagem rejeitada (999),
+    # as viagens aguardando aprovação (30 e 20), o mês fora do período (70) e o outro tenant (5000).
+    assert body["amount"] == "110.00"
+    assert body["expense_count"] == 2
     assert [(c["category_name"], c["amount"], c["expense_count"]) for c in body["by_category"]] == [
-        ("Alimentação", "140.00", 3),
-        ("Hospedagem", "20.00", 1),
+        ("Alimentação", "110.00", 2),
     ]
     assert [(m["month"], m["amount"]) for m in body["by_month"]] == [
         ("2026-06", "0.00"), ("2026-07", "0.00"), ("2026-08", "0.00"),
-        ("2026-09", "10.00"), ("2026-10", "100.00"), ("2026-11", "50.00"),
+        ("2026-09", "10.00"), ("2026-10", "100.00"), ("2026-11", "0.00"),
     ]
 
     pending = body["pending_approval"]
@@ -177,6 +176,29 @@ async def test_dashboard_aggregates_spending_pending_and_approval_time():
     assert by_month["2026-10"] == (54000, 2)
     assert by_month["2026-11"] == (18000, 1)
     assert by_month["2026-06"] == (None, 0)
+    await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_range_totals_ignore_open_pending_and_rejected_trips():
+    engine, _, client, _, _ = await _build_scenario()
+
+    # Novembro tem só viagens aguardando aprovação (30 + 20): nada de gasto aprovado.
+    november = (await client.get("/analytics/dashboard?from=2026-11&to=2026-11")).json()
+    assert (november["amount"], november["expense_count"]) == ("0.00", 0)
+    assert november["by_category"] == []
+    assert november["by_month"][0]["amount"] == "0.00"
+    # O que está em análise continua visível, mas separado do gasto aprovado.
+    assert november["pending_approval"]["count"] == 3
+    assert november["pending_approval"]["amount"] == "50.00"
+
+    # Outubro: só a viagem aprovada (100); a rejeitada (999) e a despesa rejeitada (50) ficam fora.
+    october = (await client.get("/analytics/dashboard?from=2026-10&to=2026-10")).json()
+    assert (october["amount"], october["expense_count"]) == ("100.00", 1)
+
+    # Período inteiro: 100 (out) + 10 (set, viagem aprovada antiga); pendentes e rejeitada fora.
+    full_period = (await client.get("/analytics/dashboard?from=2026-06&to=2026-11")).json()
+    assert full_period["amount"] == "110.00"
     await engine.dispose()
 
 
