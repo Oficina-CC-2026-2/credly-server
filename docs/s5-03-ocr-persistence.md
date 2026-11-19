@@ -81,7 +81,7 @@ Sem a opção de bancos reais, usa SQLite e um substituto do adaptador Mongo. O 
 | Persistir conteúdo do OCR e do LLM em MongoDB com tenant e vincular `Receipt.mongo_ref_id` | Testes com MongoDB 7 e PostgreSQL 16 efêmeros conferem documento, vínculo, ocultação de CPF e isolamento. | Verificado |
 | Atualizar valor, categoria e status com extração confiável | Suíte cobre limiar, dados incompletos, viagem encerrada e edição durante retry. | Verificado |
 | Publicar contrato de leitura no Swagger | OpenAPI validado na suíte. Endpoint testado com JWT sintético de dono, Admin, outros perfis e outro tenant. | Verificado |
-| Consumir a saída real do worker e do extrator | S5-01 e S5-02 não estavam em branches ou PRs visíveis na consulta. O contrato interno documentado precisa ser alinhado com os produtores. | Implementado com integração pendente |
-| Publicar PR na base de integração | Branch local criada da referência S4 confirmada. O destino do PR da Sprint 5 ainda precisa ser confirmado. | Pendente |
+| Consumir a saída real do worker e do extrator | Em 17/11, S5-02 está integrada pelo PR #17 e seu contrato é consumido pelo adaptador da S5-04. S5-01 em `80af54c` ainda grava referência em memória e precisa chamar esse adaptador. | Implementado com integração pendente |
+| Publicar PR na base de integração | Entrega reorganizada para `main`, conforme instrução de 17/11. A base inclui `merge-Sprint-4` em `b22d897`, necessária para modelos, autenticação e políticas. | Preparado |
 
 Em 10/11/2026, `uv sync --locked`, `alembic upgrade head`, seed sintético, compilação dos módulos alterados e `git diff --check` passaram. A execução final `S503_REAL_DATABASES=1 pytest -q --tb=short` passou com **187 testes**. Uma execução anterior encontrou falha intermitente no teste existente `test_audit_log_on_policy_edition`. A falha foi reproduzida na revisão base ao usar um UUID que o SQLite interpreta como notação numérica.

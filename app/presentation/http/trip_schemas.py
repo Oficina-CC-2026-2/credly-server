@@ -491,8 +491,8 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
         "description": (
             "Confirma valor, categoria e data finais de uma despesa em revisar e muda seu status "
             "para validado. Permitido ao colaborador dono da viagem ou ao Admin do tenant "
-            "enquanto a viagem estiver aberta. Se os valores mudarem, invalida a avaliação "
-            "de política anterior. A correção e a autoria são gravadas na mesma transação."
+            "enquanto a viagem estiver aberta. Reavalia a política aplicável à data final, substituindo a avaliação "
+            "de política anterior. Dados, resultado e autoria são gravados na mesma transação."
         ),
         "response_model": ExpenseResponse,
         "responses": {

@@ -15,6 +15,7 @@ from app.db.postgres.models import Expense, ExpenseCategory, Receipt, ReceiptOcr
 from app.db.session import async_session_factory
 from app.domain.entities.ocr_validation import OcrExtractionResult, OcrStatus
 from app.infrastructure.settings import Settings, get_settings
+from app.modules.expenses.policy_evaluation import revalidate_expense
 
 
 Confidence = Annotated[Decimal, Field(ge=0, le=1)]
@@ -137,6 +138,7 @@ async def persist_receipt_ocr(
                     expense.amount = canonical.amount
                     expense.category_id = category_id
                     expense.status = "validado"
+                    await revalidate_expense(db, expense)
                 else:
                     expense.status = "revisar"
             return "persisted"

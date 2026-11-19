@@ -19,7 +19,7 @@ from app.application.use_cases.ocr_extraction import ExtractReceiptOcrUseCase
 from app.core.middleware.tenant_context import tenant_context
 from app.db.mongo.collections import MongoReceiptOcrCollection, OcrStorageUnavailable
 from app.db.postgres.models import (
-    Base, Expense, ExpenseCategory, ExpenseOcrCorrection, Receipt, ReceiptOcrStatus, Tenant,
+    Base, Expense, ExpenseCategory, ExpenseOcrCorrection, ReimbursementPolicy, PolicyRule, PolicyRuleType, Receipt, ReceiptOcrStatus, Tenant,
     Trip, TripStatus, User, UserRole,
 )
 from app.db.session import async_session_factory
@@ -110,6 +110,16 @@ async def case():
             ExpenseCategory(id=foreign_category_id, tenant_id=other_tenant_id, name="Outro tenant", active=True),
         ])
         await db.flush()
+        policy = ReimbursementPolicy(
+            id=uuid4(), tenant_id=tenant_id, nome="Política de teste", versao=1,
+            vigente_desde=date(2026, 1, 1), ativa=True,
+        )
+        db.add(policy)
+        await db.flush()
+        db.add(PolicyRule(
+            id=uuid4(), policy_id=policy.id, category_id=candidate_category_id,
+            tipo=PolicyRuleType.limite_por_despesa, valor=Decimal("100.00"), unidade="BRL",
+        ))
         db.add(Trip(
             id=trip_id, tenant_id=tenant_id, user_id=owner_id, origin_city="Cidade de teste",
             start_date=date(2026, 11, 6), status=TripStatus.aberta,
@@ -205,7 +215,7 @@ async def test_persists_redacted_audit_and_exposes_only_structured_data(case):
     assert expense.category_id == case.candidate_category
     assert expense.expense_date == date(2026, 11, 6)
     assert expense.status == "validado"
-    assert (expense.policy_status, expense.policy_reasons) == ("alerta", ["Motivo anterior"])
+    assert (expense.policy_status, expense.policy_reasons) == ("conforme", [])
     assert receipt.ocr_status == ReceiptOcrStatus.concluido
     document = await case.raw_mongo.find_one({"_id": receipt.mongo_ref_id})
     assert document["tenant_id"] == str(case.tenant)
@@ -467,7 +477,7 @@ async def test_s504_corrects_and_audits_without_changing_extraction(case, role):
         response = await http.patch(url, json=correction_payload(case))
         assert response.status_code == 200
         assert response.json()["status"] == "validado"
-        assert response.json()["policy_status"] is None
+        assert response.json()["policy_status"] == "conforme"
         assert response.json()["policy_reasons"] == []
         assert (await http.patch(url, json=correction_payload(case))).status_code == 409
         read_response = await http.get(url)
@@ -583,3 +593,232 @@ async def test_s504_rolls_back_expense_when_audit_cannot_commit(case):
     expense, _ = await read_rows(case)
     assert (expense.status, expense.amount) == ("revisar", Decimal("50.00"))
     assert await read_corrections(case) == []
+
+
+async def add_policy_rule(case, rule_type, amount):
+    async with case.initial_data.begin() as db:
+        policy = await db.scalar(select(ReimbursementPolicy).where(
+            ReimbursementPolicy.tenant_id == case.tenant,
+            ReimbursementPolicy.ativa.is_(True),
+        ))
+        db.add(PolicyRule(
+            id=uuid4(), policy_id=policy.id, category_id=case.candidate_category,
+            tipo=rule_type, valor=amount, unidade="BRL",
+        ))
+
+
+@pytest.mark.anyio
+async def test_s506_ocr_and_manual_correction_update_policy_reasons(case):
+    await add_policy_rule(case, PolicyRuleType.categoria_nao_reembolsavel, None)
+    await persist(case)
+    expense, _ = await read_rows(case)
+    assert expense.policy_status == "violacao"
+    assert "não reembolsável" in expense.policy_reasons[0]
+
+    async with case.initial_data.begin() as db:
+        (await db.get(Expense, case.expense)).status = "revisar"
+    async with client(case, "colaborador") as http:
+        response = await http.patch(
+            f"/expenses/{case.expense}/ocr",
+            json=correction_payload(case, category_id=str(case.original_category)),
+        )
+    assert response.status_code == 200
+    assert response.json()["policy_status"] == "conforme"
+    assert response.json()["policy_reasons"] == []
+
+
+@pytest.mark.anyio
+async def test_s506_daily_and_trip_limits_exclude_current_expense(case):
+    await add_policy_rule(case, PolicyRuleType.limite_por_dia, Decimal("100.00"))
+    await add_policy_rule(case, PolicyRuleType.teto_por_viagem, Decimal("100.00"))
+    await persist(case)
+    expense, _ = await read_rows(case)
+    assert expense.policy_status == "conforme"
+
+    async with case.initial_data.begin() as db:
+        db.add(Expense(
+            id=uuid4(), tenant_id=case.tenant, trip_id=case.trip,
+            category_id=case.candidate_category, amount=Decimal("30.00"),
+            expense_date=date(2026, 11, 6), status="registrada", has_receipt=False,
+        ))
+        (await db.get(Expense, case.expense)).status = "revisar"
+    async with client(case, "colaborador") as http:
+        response = await http.patch(
+            f"/expenses/{case.expense}/ocr",
+            json=correction_payload(case, amount="80.00", expense_date="2026-11-06"),
+        )
+    assert response.status_code == 200
+    assert response.json()["policy_status"] == "alerta"
+    assert any("diário" in reason for reason in response.json()["policy_reasons"])
+    assert any("viagem" in reason for reason in response.json()["policy_reasons"])
+
+
+@pytest.mark.anyio
+async def test_s506_missing_policy_rolls_back_and_can_retry(case):
+    async with case.initial_data.begin() as db:
+        policy = await db.scalar(select(ReimbursementPolicy).where(
+            ReimbursementPolicy.tenant_id == case.tenant,
+        ))
+        policy.vigente_desde = date(2027, 1, 1)
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as error:
+        await persist(case)
+    assert error.value.status_code == 409
+    expense, receipt = await read_rows(case)
+    assert expense.amount == Decimal("50.00")
+    assert expense.status == "registrada"
+    assert receipt.mongo_ref_id is None
+    assert await case.raw_mongo.count_documents({}) == 1
+    async with case.initial_data.begin() as db:
+        policy = await db.scalar(select(ReimbursementPolicy).where(
+            ReimbursementPolicy.tenant_id == case.tenant,
+        ))
+        policy.vigente_desde = date(2026, 1, 1)
+    assert await persist(case) == "persisted"
+
+
+@pytest.mark.anyio
+async def test_s506_uses_policy_version_for_expense_date(case):
+    async with case.initial_data.begin() as db:
+        old = await db.scalar(select(ReimbursementPolicy).where(
+            ReimbursementPolicy.tenant_id == case.tenant,
+        ))
+        old.ativa = False
+        await db.flush()
+        newer = ReimbursementPolicy(
+            id=uuid4(), tenant_id=case.tenant, nome="Versão seguinte", versao=2,
+            vigente_desde=date(2026, 11, 8), ativa=True,
+        )
+        db.add(newer)
+        await db.flush()
+        db.add(PolicyRule(
+            id=uuid4(), policy_id=newer.id, category_id=case.candidate_category,
+            tipo=PolicyRuleType.limite_por_despesa, valor=Decimal("10.00"), unidade="BRL",
+        ))
+    await persist(case)
+    assert (await read_rows(case))[0].policy_status == "conforme"
+    async with case.initial_data.begin() as db:
+        (await db.get(Expense, case.expense)).status = "revisar"
+    async with client(case, "admin") as http:
+        response = await http.patch(f"/expenses/{case.expense}/ocr", json=correction_payload(case))
+    assert response.json()["policy_status"] == "alerta"
+    assert response.json()["policy_reasons"]
+
+
+@pytest.mark.anyio
+async def test_s616_dashboard_counts_and_role_restriction(case):
+    from datetime import datetime, timezone
+    from sqlalchemy import func
+    from app.core.middleware.tenant_context import super_admin_context
+
+    secret = "synthetic-test-secret-used-only-by-s6-16"
+    settings = get_settings().model_copy(update={"jwt_secret": SecretStr(secret)})
+    app = create_app(settings)
+
+    async def get_session():
+        async with case.sessions() as db:
+            yield db
+
+    app.dependency_overrides[session] = get_session
+    user = AuthUser(id=uuid4(), tenant_id=None, role="super_admin", is_active=True, password_hash="fixture")
+    token = TokenService(secret, settings.jwt_issuer, settings.jwt_audience).create_access_token(user)
+    async with case.initial_data.begin() as db:
+        (await db.get(Receipt, case.receipt)).ocr_status = ReceiptOcrStatus.falhou
+        (await db.get(Tenant, case.other_tenant)).status = "suspenso"
+    now = datetime.now(timezone.utc).date()
+    current_month = now.year * 12 + now.month - 1
+    earliest = date((current_month - 5) // 12, (current_month - 5) % 12 + 1, 1)
+    outside = date((current_month - 6) // 12, (current_month - 6) % 12 + 1, 1)
+    async with case.initial_data.begin() as db:
+        foreign_owner = User(
+            id=uuid4(), tenant_id=case.other_tenant, name="Outro colaborador",
+            email="other@example.invalid", hashed_password="fixture", role=UserRole.colaborador,
+        )
+        db.add(foreign_owner)
+        await db.flush()
+        db.add_all([
+            Trip(id=uuid4(), tenant_id=case.other_tenant, user_id=foreign_owner.id,
+                 origin_city="Outra cidade", start_date=earliest, status=TripStatus.aberta),
+            Trip(id=uuid4(), tenant_id=case.other_tenant, user_id=foreign_owner.id,
+                 origin_city="Outra cidade", start_date=outside, status=TripStatus.aberta),
+        ])
+    async with case.initial_data() as db:
+        expected_active = await db.scalar(select(func.count(Tenant.id)).where(Tenant.status == "ativo"))
+        expected_failed = await db.scalar(select(func.count(Receipt.id)).where(Receipt.ocr_status == ReceiptOcrStatus.falhou))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        assert (await http.get("/super-admin/dashboard")).status_code == 401
+        response = await http.get("/super-admin/dashboard", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["active_tenants"] == expected_active
+    assert data["failed_receipts"] == expected_failed
+    assert len(data["trips_by_month"]) == 6
+    async with case.initial_data() as db:
+        month_end = date((current_month + 1) // 12, (current_month + 1) % 12 + 1, 1)
+        expected_trips = await db.scalar(select(func.count(Trip.id)).where(
+            Trip.start_date >= earliest, Trip.start_date < month_end,
+        ))
+    assert sum(item["count"] for item in data["trips_by_month"]) == expected_trips
+    assert data["trips_by_month"][0]["count"] >= 1
+    assert data["trips_by_month"][-1]["month"] == datetime.now(timezone.utc).strftime("%Y-%m")
+    assert super_admin_context.get() is False
+
+    for role in ("admin", "colaborador", "financeiro"):
+        async with client(case, role) as http:
+            assert (await http.get("/super-admin/dashboard")).status_code == 403
+
+    if case.real_databases:
+        tenant = tenant_context.set(str(case.other_tenant))
+        try:
+            async with case.sessions() as db:
+                assert await db.get(Receipt, case.receipt) is None
+                assert await db.get(Trip, case.trip) is None
+        finally:
+            tenant_context.reset(tenant)
+
+
+@pytest.mark.anyio
+async def test_s506_engine_failure_does_not_confirm_ocr_and_retry_converges(case, monkeypatch):
+    from app.modules.expenses import policy_evaluation
+
+    def fail_engine(*args):
+        raise RuntimeError("falha sintetica do motor")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy_evaluation, "evaluate", fail_engine)
+        with pytest.raises(RuntimeError, match="falha sintetica do motor"):
+            await persist(case)
+    expense, receipt = await read_rows(case)
+    assert (expense.status, expense.amount) == ("registrada", Decimal("50.00"))
+    assert (expense.policy_status, expense.policy_reasons) == ("alerta", ["Motivo anterior"])
+    assert receipt.mongo_ref_id is None
+    assert await case.raw_mongo.count_documents({}) == 1
+    assert await persist(case) == "persisted"
+    expense, receipt = await read_rows(case)
+    assert (expense.status, expense.policy_status, expense.policy_reasons) == ("validado", "conforme", [])
+    assert receipt.mongo_ref_id is not None
+    assert await case.raw_mongo.count_documents({}) == 1
+
+
+@pytest.mark.anyio
+async def test_s506_engine_failure_rolls_back_manual_correction_and_audit(case, monkeypatch):
+    from app.modules.expenses import policy_evaluation
+
+    await persist_s502_extraction(case, typed_amount=50.00)
+
+    def fail_engine(*args):
+        raise RuntimeError("falha sintetica do motor")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(policy_evaluation, "evaluate", fail_engine)
+        async with client(case, "colaborador") as http:
+            with pytest.raises(RuntimeError, match="falha sintetica do motor"):
+                await http.patch(f"/expenses/{case.expense}/ocr", json=correction_payload(case))
+    expense, _ = await read_rows(case)
+    assert (expense.status, expense.amount) == ("revisar", Decimal("50.00"))
+    assert await read_corrections(case) == []
+    async with client(case, "colaborador") as http:
+        response = await http.patch(f"/expenses/{case.expense}/ocr", json=correction_payload(case))
+    assert response.status_code == 200
+    assert response.json()["policy_status"] == "conforme"
+    assert len(await read_corrections(case)) == 1
