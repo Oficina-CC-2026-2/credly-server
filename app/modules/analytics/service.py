@@ -8,7 +8,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 from uuid import UUID, uuid5
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -29,32 +29,11 @@ FORECAST_METHOD = "weighted_moving_average"
 def _approved_trip_filter():
     """Select approved trips eligible for spend history and forecasts.
 
-    The approval workflow's source of truth is Trip.status. The second
-    branch keeps the demo/legacy rows created before S5-07/S5-08 migrated to
-    the lifecycle status values; real workflow rows never use encerrada
-    after a decision.
+    The approval workflow's source of truth is Trip.status. Rows created
+    before S5-07/S5-08 (status encerrada + approval_status) were converted by
+    the s1d06fa3b7e5 data migration; the legacy columns are no longer read.
     """
-    return or_(
-        Trip.status == TripStatus.aprovada,
-        and_(
-            Trip.status == TripStatus.encerrada,
-            Trip.approval_status == "aprovada",
-        ),
-    )
-
-
-def _effective_approval_state(trip: Trip) -> str:
-    """Return the workflow state, with a read-only compatibility fallback."""
-    if trip.status == TripStatus.encerrada:
-        return trip.approval_status
-    return trip.status.value
-
-
-def _approval_timestamps(trip: Trip) -> tuple[datetime | None, datetime | None]:
-    """Return submission and decision instants from the workflow source of truth."""
-    if trip.status == TripStatus.encerrada:
-        return trip.submitted_at or trip.closed_at, trip.decided_at or trip.approved_at
-    return trip.submitted_at, trip.decided_at
+    return Trip.status == TripStatus.aprovada
 
 
 def _to_decimal(value: Decimal | float | int | str) -> Decimal:
@@ -501,9 +480,8 @@ async def get_manager_dashboard(
     approved_trips_count = 0
 
     for trip in trips:
-        approval_state = _effective_approval_state(trip)
-        submitted_at, decided_at = _approval_timestamps(trip)
-        if approval_state == "aguardando_aprovacao":
+        submitted_at, decided_at = trip.submitted_at, trip.decided_at
+        if trip.status == TripStatus.aguardando_aprovacao:
             pending_trips_list.append(
                 {
                     "trip_id": trip.id,
@@ -519,7 +497,7 @@ async def get_manager_dashboard(
                     "expense_count": trip_exp_counts[trip.id],
                 }
             )
-        elif approval_state == "aprovada":
+        elif trip.status == TripStatus.aprovada:
             approved_trips_count += 1
             if submitted_at is not None and decided_at is not None:
                 delta_seconds = (decided_at - submitted_at).total_seconds()
