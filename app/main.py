@@ -87,6 +87,62 @@ def build_login(settings: Settings, sessions: async_sessionmaker | None,
                               settings.refresh_token_ttl_seconds), limiter)
 
 
+OPENAPI_TAGS = [
+    {
+        "name": "Autenticação",
+        "description": "Ciclo de vida de sessão: login JWT com Argon2id, renovação com refresh token, logout seguro e consulta de perfil `/auth/me`.",
+    },
+    {
+        "name": "Viagens e Despesas",
+        "description": "Gestão de viagens corporativas e registro de despesas, com cálculo automático de conformidade frente às políticas.",
+    },
+    {
+        "name": "Aprovações e Decisão do Gestor",
+        "description": "Fluxo de aprovação individual, aprovação em lote, rejeição com motivo obrigatório e trilha de auditoria imutável.",
+    },
+    {
+        "name": "OCR e Comprovantes",
+        "description": "Leitura de comprovantes fiscais, leitura de NFC-e via SEFAZ, correção manual de dados pelo colaborador e URLs seguras S3.",
+    },
+    {
+        "name": "Dashboard do Gestor e Módulo Preditivo",
+        "description": "Agregados gerenciais em tempo real por categoria/mês, tempo médio de aprovação e projeções preditivas via Média Móvel Ponderada (WMA).",
+    },
+    {
+        "name": "Políticas Corporativas",
+        "description": "Definição de regras de teto, categorias bloqueadas, exigência de notas e simulador de despesas sem persistência.",
+    },
+    {
+        "name": "Empresa e Usuários",
+        "description": "Gestão de colaboradores, convites, dados cadastrais da empresa e anonimização de titulares desligados (LGPD).",
+    },
+    {
+        "name": "Super Admin",
+        "description": "Painel global da plataforma com visão agregada de todos os tenants, saúde dos serviços e monitoramento de falhas.",
+    },
+    {
+        "name": "Sistema e Saúde",
+        "description": "Healthchecks liveness (`/health`) e readiness (`/health/ready`) com monitoramento ativo de Postgres, MongoDB, Redis e MinIO.",
+    },
+]
+
+API_DESCRIPTION = """
+## Credly API — Plataforma Corporativa de Viagens e Gestão de Despesas
+
+Documentação OpenAPI/Swagger completa dos contratos de serviço do **Credly**.
+
+### Como se autenticar no Swagger
+1. Realize o login no endpoint **`POST /auth/login`** com suas credenciais corporativas.
+2. Copie o `access_token` retornado no corpo da resposta.
+3. Clique no botão **Authorize** (cadeado) no topo superior direito desta página.
+4. Digite: `Bearer SEU_ACCESS_TOKEN`.
+5. Clique em **Authorize** e feche o modal. Todas as chamadas protegidas respeitarão sua role e tenant!
+
+### Isolamento Multi-Tenant
+Todas as operações pertencem estritamente à empresa do usuário logado via **Row Level Security (RLS)** no PostgreSQL e validação de token JWT.
+"""
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the HTTP application and connect its concrete dependencies."""
     app_settings = settings or get_settings()
@@ -143,8 +199,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     production = app_settings.environment == "production"
     application = FastAPI(
-        title=app_settings.app_name,
+        title="Credly API — Gestão de Viagens e Despesas",
+        description=API_DESCRIPTION,
         version=app_settings.app_version,
+        openapi_tags=OPENAPI_TAGS,
         lifespan=lifespan,
         docs_url=None if production else "/docs",
         redoc_url=None if production else "/redoc",

@@ -1,24 +1,95 @@
 # Credly Server
 
-Backend do Credly, uma API SaaS B2B para gestão corporativa de viagens e
-despesas. O serviço usa FastAPI, PostgreSQL e Redis, com autenticação JWT,
-controle de acesso por papel e isolamento de dados por empresa.
+Backend do **Credly**, uma plataforma SaaS B2B completa para planejamento de viagens corporativas, prestação de contas, inteligência fiscal por OCR e gestão financeira com análise preditiva.
 
-## Funcionalidades implementadas
+O serviço é construído em **FastAPI**, **PostgreSQL** e **Redis**, com arquitetura limpa (Clean Architecture), autenticação JWT Argon2id, controle de acesso RBAC e isolamento multi-tenant estrito com **Row Level Security (RLS)**.
 
-- cadastro estrutural de tenants e usuários;
-- login por e-mail e senha com Argon2id;
-- access token JWT HS256 com validade padrão de 5 minutos;
-- refresh token com validade de 7 dias;
-- logout por denylist no Redis;
-- consulta do perfil autenticado em `GET /auth/me`;
-- bloqueio temporário por IP após tentativas consecutivas de login;
-- RBAC com os papéis `super_admin`, `admin`, `financeiro` e `colaborador`;
-- isolamento multi-tenant na aplicação e no PostgreSQL com Row Level Security;
-- migrations Alembic, seed de desenvolvimento e documentação Swagger/OpenAPI.
+---
 
-OAuth com Microsoft e Google e os módulos funcionais de viagens, despesas,
-aprovação e reembolso ainda não fazem parte desta implementação.
+## ⚡ Guia Rápido de Setup do Zero (Zero to Running em 3 Minutos)
+
+Se você acabou de clonar o repositório, siga estes passos para colocar tudo no ar:
+
+### 1. Criar o arquivo de ambiente (`.env`)
+No terminal (Linux, WSL ou PowerShell):
+```bash
+cp .env.example .env
+```
+*(O arquivo `.env.example` já vem pré-configurado com chaves e credenciais seguras para desenvolvimento local).*
+
+### 2. Subir os serviços e aplicar os dados iniciais
+Escolha uma das opções:
+
+#### Opção A: Via Docker Compose (Recomendado)
+```bash
+# 1. Iniciar banco de dados, Redis, MongoDB e MinIO
+docker compose up -d db redis mongo minio minio-init
+
+# 2. Executar as migrações do banco de dados (Alembic)
+docker compose run --rm api uv run --no-sync alembic upgrade head
+
+# 3. Carregar os dados de demonstração (2 empresas fictícias com 6 meses de viagens e despesas)
+docker compose run --rm api uv run --no-sync python -m app.db.seed_demo
+
+# 4. Iniciar a API FastAPI
+docker compose up -d api
+```
+
+#### Opção B: Via `uv` / Python Local (Ambiente WSL ou Linux)
+```bash
+# 1. Instalar dependências
+uv sync --locked
+
+# 2. Subir a infraestrutura de apoio no Docker
+docker compose up -d db redis mongo minio minio-init
+
+# 3. Aplicar migrações e seed de demonstração
+uv run --no-sync alembic upgrade head
+uv run --no-sync python -m app.db.seed_demo
+
+# 4. Iniciar a API com hot-reload
+uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+### 3. Acessar o sistema
+- **Swagger UI Interativo:** [http://localhost:8000/docs](http://localhost:8000/docs)
+- **ReDoc:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
+- **Healthcheck:** [http://localhost:8000/health/ready](http://localhost:8000/health/ready)
+
+---
+
+## 🔑 Contas Pré-configuradas para Teste (Seed de Demonstração)
+
+Todas as contas usam a senha padrão: **`SenhaDemo123!`**.
+
+| Papel | E-mail | Empresa | Permissões |
+| :--- | :--- | :--- | :--- |
+| **Colaborador** | `colaborador@aurora.example.com` | Aurora Alimentos | Abre viagens, anexa notas e envia para aprovação |
+| **Gestor / Admin** | `admin@aurora.example.com` | Aurora Alimentos | Aprova/rejeita no Kanban, vê dashboard e previsão WMA |
+| **Financeiro** | `financeiro1@aurora.example.com` | Aurora Alimentos | Consulta métricas financeiras e faz segunda aprovação |
+| **Admin Outro Tenant**| `admin@boreal.example.com` | Boreal Tecnologia | Teste de isolamento multi-tenant (RLS) |
+| **Super Admin** | `admin@credly.com` | Plataforma Global | Painel global de saúde e gerenciamento de tenants |
+
+---
+
+## 📚 Documentação Adicional para o Cliente
+- 📖 **[Guia Completo do Usuário (Colaborador e Gestor)](docs/GUIA_DO_USUARIO.md):** Passo a passo visual de como abrir viagens, usar o OCR, aprovar no Kanban e interpretar projeções preditivas.
+- 📋 **[Catálogo Completo dos 72 Endpoints Swagger](docs/SWAGGER_ENDPOINTS.md):** Referência de todas as rotas, payloads, verbos e códigos de status HTTP.
+
+---
+
+## Funcionalidades Implementadas (Sprints 1 a 6)
+
+- **Autenticação & Sessão:** Login corporativo com Argon2id, JWT HS256, refresh token rotativo, logout com denylist no Redis e rate limiting contra força bruta (`429`).
+- **Multi-Tenancy & RLS:** Isolamento de dados por empresa no PostgreSQL através de Row Level Security.
+- **Viagens & Despesas (Sprints 3 e 4):** Fluxo completo de criação de viagens, registro de despesas, conferência de comprovantes e encerramento.
+- **Políticas Corporativas de Reembolso (Sprint 3):** Regras dinâmicas de teto por categoria, categoria não reembolsável, comprovante obrigatório e simulador em tempo real.
+- **Inteligência Fiscal & OCR (Sprint 5):** Extração de dados com LLM/Tesseract, persistência sanitizada no MongoDB (S5-03), correção manual de notas (S5-04), reavaliação de política (S5-06) e consulta a QR Code NFC-e na SEFAZ (S5-11).
+- **Aprovações & Governança (Sprint 5):** Painel Kanban de aprovação (S5-09), bloqueio de autoaprovação, aprovação em lote (S5-14), justificativa obrigatória na rejeição e trilha de auditoria (S5-08).
+- **Dashboard do Gestor & IA Preditiva (Sprint 6):** Agrupamento de gastos por categoria/mês, tempo médio de aprovação (S6-06) e cálculo de projeção futura com Média Móvel Ponderada (WMA) via Celery Beat (S6-13).
+- **Privacidade & LGPD (Sprint 6):** Anonimização definitiva de colaboradores desligados (S6-15), mascaramento de CPF (S6-04) e mapa de dados (S6-03).
+- **Super Admin (Sprint 6):** Monitoramento global da plataforma, agregados de saúde e status de tenants (S6-16).
+- **Acessibilidade WCAG 2.1 AA (Sprint 6):** Navegação integral por teclado e compatibilidade com leitores de tela (S6-14).
 
 ## Tecnologias
 
