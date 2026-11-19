@@ -11,10 +11,10 @@ from pydantic import (
     model_validator,
 )
 from sqlalchemy import or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.middleware.tenant_context import super_admin_context, tenant_context
-from app.db.postgres.models import ExpenseCategory, PolicyRule, ReimbursementPolicy, Tenant
+from app.db.postgres.models import Expense, ExpenseCategory, PolicyRule, ReimbursementPolicy, Tenant
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
 from app.presentation.http.dependencies import get_current_user
@@ -239,15 +239,29 @@ async def patch_cat(category_id:UUID,body:CategoryPatch,user:CatAdmin,db:Session
 async def delete_cat(category_id:UUID,user:CatAdmin,db:Session):
     item=await db.scalar(select(ExpenseCategory).where(ExpenseCategory.id==category_id,ExpenseCategory.tenant_id==user.tenant_id))
     if not item: raise HTTPException(404,'Categoria não encontrada')
-    in_use = await db.scalar(
+    in_use_by_rule = await db.scalar(
         select(PolicyRule.id).join(ReimbursementPolicy).where(
             PolicyRule.category_id == category_id,
             ReimbursementPolicy.tenant_id == user.tenant_id,
         ).limit(1)
     )
-    if in_use is not None:
+    in_use_by_expense = await db.scalar(
+        select(Expense.id).where(
+            Expense.category_id == category_id,
+            Expense.tenant_id == user.tenant_id,
+        ).limit(1)
+    )
+    if in_use_by_rule is not None or in_use_by_expense is not None:
         raise HTTPException(409,'Categoria em uso não pode ser excluída; desative-a')
-    await db.delete(item); await db.commit(); return Response(status_code=204)
+    await db.delete(item)
+    try:
+        await db.commit()
+    except (IntegrityError, DBAPIError) as exc:
+        # Outra referência (ex.: despesa criada entre a checagem e o delete, previsões):
+        # nunca devolve 500 por violação de chave estrangeira ou RLS.
+        await db.rollback()
+        raise HTTPException(409,'Categoria em uso não pode ser excluída; desative-a') from exc
+    return Response(status_code=204)
 
 onboarding=APIRouter(prefix='/onboarding',tags=['Onboarding'])
 def initial(): return Progress(currentStep='empresa',currentStepIndex=0,completedSteps=[],status='in_progress')
