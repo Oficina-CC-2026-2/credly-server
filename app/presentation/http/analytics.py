@@ -202,6 +202,16 @@ async def require_manager(
 
 
 Manager = Annotated[AuthenticatedUser, Depends(require_manager)]
+
+
+async def require_forecast_admin(user: Manager) -> AuthenticatedUser:
+    """Recalcular grava previsões do tenant: `financeiro` é só leitura (como em /trips)."""
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Apenas admin recalcula as previsões")
+    return user
+
+
+ForecastAdmin = Annotated[AuthenticatedUser, Depends(require_forecast_admin)]
 AnalyticsSession = Annotated[AsyncSession, Depends(trips_session)]
 
 router = APIRouter(prefix="/analytics", tags=["Dashboard do Gestor e Módulo Preditivo"])
@@ -383,9 +393,14 @@ async def list_category_forecasts(
     "/forecasts/recalculate",
     response_model=ManagerDashboardResponse,
     status_code=status.HTTP_200_OK,
+    responses={
+        401: UNAUTHORIZED,
+        403: _error("Apenas admin recalcula (financeiro é só leitura).",
+                    "Apenas admin recalcula as previsões"),
+    },
 )
 async def recalculate_category_forecasts(
-    user: Manager,
+    user: ForecastAdmin,
     session: AnalyticsSession,
     body: RecalculateForecastsRequest | None = None,
 ) -> ManagerDashboardResponse:
