@@ -85,7 +85,10 @@ logger = logging.getLogger("credly.notifications")
 
 
 async def session(request: Request) -> AsyncSession:
-    session_maker = getattr(request.app.state, "sessions", None) or async_session_factory
+    # Sessão com RLS: o engine de app.db.session faz SET ROLE api_user e injeta app.current_tenant
+    # no checkout. `app.state.sessions` (engine do lifespan, dono do schema) ignora o RLS e nunca
+    # entra aqui; os testes injetam outro factory em `app.state.tenant_sessions`.
+    session_maker = getattr(request.app.state, "tenant_sessions", None) or async_session_factory
     async with session_maker() as s:
         yield s
 

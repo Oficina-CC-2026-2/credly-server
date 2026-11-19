@@ -247,6 +247,7 @@ def test_s6_06_manager_dashboard_and_tenant_isolation(tmp_path, monkeypatch) -> 
     )
     app = create_app(settings)
     app.state.sessions = session_maker
+    app.state.tenant_sessions = session_maker
 
     token_admin_a = _make_token(ADMIN_A_ID, TENANT_A_ID, UserRole.admin.value)
     token_fin_a = _make_token(FINANCEIRO_A_ID, TENANT_A_ID, UserRole.financeiro.value)

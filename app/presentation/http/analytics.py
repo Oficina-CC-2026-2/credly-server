@@ -175,7 +175,8 @@ class RecalculateForecastsRequest(BaseModel):
 
 
 async def get_analytics_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
-    session_maker = getattr(request.app.state, "sessions", None) or async_session_factory
+    # Mesma sessão com RLS das viagens (ver trips.session); nunca o engine do lifespan.
+    session_maker = getattr(request.app.state, "tenant_sessions", None) or async_session_factory
     async with session_maker() as session:
         yield session
 
