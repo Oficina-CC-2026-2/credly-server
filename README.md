@@ -57,7 +57,9 @@ uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 🔑 Contas Pré-configuradas para Teste (Seed de Demonstração)
 
-Todas as contas usam a senha **`123456`** (ou o valor de `CREDLY_SEED_PASSWORD`, quando definido). O serviço `seed` do Compose aplica esse valor a todos os usuários, inclusive os do seed de demonstração. Rodando `seed_demo` fora do Compose sem `CREDLY_SEED_DEMO_PASSWORD`, a senha das contas Aurora e Boreal é `Credly@Demo2026`.
+Todas as contas usam a senha **`123456`** (ou o valor de `CREDLY_SEED_PASSWORD`, quando definido). O serviço `seed` do Compose exige `CREDLY_SEED_PASSWORD` (o `.env.example` traz `123456` para desenvolvimento) e aplica esse valor a todos os usuários, inclusive os do seed de demonstração. Rodando `seed_demo` fora do Compose sem `CREDLY_SEED_DEMO_PASSWORD`, a senha das contas Aurora e Boreal é `Credly@Demo2026`.
+
+Com `CREDLY_ENVIRONMENT=production` (inclui a homologação), `app.db.seed` só roda com `CREDLY_SEED_PASSWORD` explícita, de 12+ caracteres e fora das senhas públicas acima; `app.db.seed_demo` e `app.db.seed_notifications` recusam rodar, salvo `CREDLY_ALLOW_DEMO_SEED=1` (com `CREDLY_SEED_DEMO_PASSWORD` forte).
 
 | Papel | E-mail | Empresa | Permissões |
 | :--- | :--- | :--- | :--- |
@@ -175,7 +177,7 @@ cp .env.example .env
 python -c 'import secrets; print(secrets.token_urlsafe(48))'
 ```
 
-Cole o valor gerado em `JWT_SECRET_KEY`. O arquivo deve ficar assim:
+Cole o valor gerado em `JWT_SECRET_KEY`. O `.env.example` traz o placeholder `change-me-...`, que sobe só em `development` (com aviso no log); com `CREDLY_ENVIRONMENT=test` ou `production` a aplicação recusa iniciar com ele. O arquivo deve ficar assim:
 
 ```env
 JWT_SECRET_KEY=um-segredo-aleatorio-com-pelo-menos-32-bytes

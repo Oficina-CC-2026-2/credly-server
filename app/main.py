@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -7,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.infrastructure.settings import Settings, get_settings
+from app.infrastructure.settings import Settings, get_settings, is_public_jwt_secret
 from app.application.auth import Login
 from app.application.tokens import AuthenticateToken
 from app.application.session import GetMe, Logout, RefreshSession
@@ -178,6 +179,12 @@ Todas as operações pertencem estritamente à empresa do usuário logado via **
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the HTTP application and connect its concrete dependencies."""
     app_settings = settings or get_settings()
+    if app_settings.jwt_secret is not None and is_public_jwt_secret(
+        app_settings.jwt_secret.get_secret_value()
+    ):  # Settings já recusa isso fora de development; aqui só avisa no ambiente local
+        logging.getLogger("credly.security").warning(
+            "JWT_SECRET_KEY de exemplo em uso (só development): gere um segredo próprio."
+        )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
