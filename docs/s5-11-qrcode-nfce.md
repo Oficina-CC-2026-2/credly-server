@@ -1,10 +1,10 @@
 # S5-11 | Leitura do QR code da NFC-e antes do OCR
 
-Base de trabalho `merge-Sprint-4` em `8c26842068272ee02f56fcb4a0c562a22c3dd484`. Nota com QR code tem os dados lidos do portal da SEFAZ; sem QR code, segue para o OCR. A história entrega a leitura do QR code, a consulta à SEFAZ dos 27 estados e o desvio para o OCR. A chamada dentro do worker (S5-01) e a gravação da origem no MongoDB (S5-03) dependem dessas histórias chegarem à base e estão descritas abaixo.
+Base de trabalho `merge-Sprint-4` em `8c26842068272ee02f56fcb4a0c562a22c3dd484`. Nota com QR code tem os dados lidos do portal da SEFAZ; sem QR code, segue para o OCR. A história entrega a leitura do QR code, a consulta à SEFAZ dos 27 estados e o desvio para o OCR. A leitura está ligada ao worker da S5-01 (`app/modules/ocr/worker.py`): a nota lida na SEFAZ é gravada pela persistência da S5-03, com a origem `qrcode` em `llm_response`; sem QR code utilizável, o worker segue para o Tesseract como antes.
 
 ## Estrutura
 
-O código segue as camadas descritas no README. Nenhum arquivo existente da aplicação foi alterado.
+O código segue as camadas descritas no README. Fora dessas pastas, só `app/modules/ocr/worker.py` foi alterado, para chamar o caso de uso. Os testes da ligação com o worker estão em `tests/test_s5_11_worker_qr_code.py`.
 
 ```text
 app/domain/nfce/          # chave de acesso, QR code e dados da nota

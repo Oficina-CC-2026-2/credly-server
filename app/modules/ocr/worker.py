@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from decimal import Decimal
 import io
 import json
 import logging
@@ -27,9 +28,16 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 
+from app.application.nfce import (
+    ExtractInvoice,
+    ExtractionSource,
+    InvoiceExtraction,
+    suggested_expense_fields,
+)
 from app.core.middleware.tenant_context import tenant_context
 from app.core.object_storage import S3ReceiptStorage
 from app.db.postgres.models import Receipt, ReceiptOcrStatus
+from app.infrastructure.nfce.extract_invoice_factory import create_extract_invoice
 from app.infrastructure.settings import Settings, get_settings
 
 OCR_QUEUE_KEY = "ocr:receipt_jobs"
@@ -134,6 +142,9 @@ _custom_session_factory: async_sessionmaker[AsyncSession] | None = None
 _custom_storage: Any = None
 _custom_redis_client: Any = None
 _custom_extractor: Callable[[bytes], str] | None = None
+_custom_invoice_extractor: ExtractInvoice | None = None
+_custom_ocr_collection: Any = None
+_default_invoice_extractor: ExtractInvoice | None = None
 
 
 def configure_ocr_worker(
@@ -142,22 +153,30 @@ def configure_ocr_worker(
     storage: Any = None,
     redis_client: Any = None,
     extractor: Callable[[bytes], str] | None = None,
+    invoice_extractor: ExtractInvoice | None = None,
+    ocr_collection: Any = None,
 ) -> None:
     """Permite injetar dependências em testes sem acoplar às conexões globais."""
     global _custom_session_factory, _custom_storage, _custom_redis_client, _custom_extractor
+    global _custom_invoice_extractor, _custom_ocr_collection
     _custom_session_factory = session_factory
     _custom_storage = storage
     _custom_redis_client = redis_client
     _custom_extractor = extractor
+    _custom_invoice_extractor = invoice_extractor
+    _custom_ocr_collection = ocr_collection
 
 
 def reset_ocr_worker_state() -> None:
     """Limpa estado em memória entre testes."""
     global _custom_session_factory, _custom_storage, _custom_redis_client, _custom_extractor
+    global _custom_invoice_extractor, _custom_ocr_collection
     _custom_session_factory = None
     _custom_storage = None
     _custom_redis_client = None
     _custom_extractor = None
+    _custom_invoice_extractor = None
+    _custom_ocr_collection = None
     _enqueued_jobs.clear()
     _enqueued_receipt_ids.clear()
     _failure_counts.clear()
@@ -234,6 +253,26 @@ def extract_text(
         return pytesseract.image_to_string(processed_image, lang=lang)
     except pytesseract.TesseractError:
         return pytesseract.image_to_string(processed_image)
+
+
+def _run_ocr(image_bytes: bytes) -> str:
+    """OCR usado quando a nota não tem QR code utilizável (S5-11)."""
+    if _custom_extractor is not None:
+        return _custom_extractor(image_bytes)
+    return extract_text(image_bytes)
+
+
+def _get_invoice_extractor() -> ExtractInvoice:
+    """Leitura do QR code da NFC-e antes do OCR (S5-11).
+
+    Criada uma vez por processo, porque a criação prepara os portais das 27 SEFAZ.
+    """
+    global _default_invoice_extractor
+    if _custom_invoice_extractor is not None:
+        return _custom_invoice_extractor
+    if _default_invoice_extractor is None:
+        _default_invoice_extractor = create_extract_invoice(_run_ocr)
+    return _default_invoice_extractor
 
 
 def enqueue_receipt_ocr(
@@ -374,6 +413,49 @@ async def _update_receipt_status(
             tenant_context.reset(token)
 
 
+async def _persist_sefaz_invoice(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    tenant_id: UUID,
+    receipt_uuid: UUID,
+    object_key: str,
+    extraction: InvoiceExtraction,
+) -> str:
+    """Grava a nota lida na SEFAZ pela persistência da S5-03 (MongoDB + despesa).
+
+    A origem fica registrada em `llm_response`, já que o Tesseract e o LLM não rodaram.
+    """
+    from app.db.mongo.collections import get_receipt_ocr_collection
+    from app.modules.expenses.ocr import ReceiptOcrResult, persist_receipt_ocr
+
+    app_settings = get_settings()
+    result = ReceiptOcrResult.model_validate(
+        {
+            "tenant_id": tenant_id,
+            "receipt_id": receipt_uuid,
+            "object_key": object_key,
+            "ocr_text": "",
+            "llm_response": {
+                "source": ExtractionSource.QR_CODE.value,
+                "access_key": extraction.access_key,
+                "state": extraction.state,
+            },
+            "extraction": suggested_expense_fields(extraction.invoice),
+        }
+    )
+    collection = (
+        _custom_ocr_collection
+        if _custom_ocr_collection is not None
+        else get_receipt_ocr_collection(app_settings)
+    )
+    return await persist_receipt_ocr(
+        result,
+        minimum_confidence=Decimal(str(app_settings.ocr_confidence_threshold)),
+        sessions=session_factory,
+        collection=collection,
+    )
+
+
 @celery_app.task(
     bind=True,
     name="ocr.process_receipt",
@@ -383,6 +465,8 @@ async def _update_receipt_status(
 def process_receipt_ocr(self: Any, receipt_id: str) -> dict[str, str]:
     """Task Celery que baixa a imagem do Object Storage, pré-processa e extrai texto com Tesseract.
 
+    Antes do Tesseract, tenta ler o QR code da NFC-e na SEFAZ (S5-11); se não houver
+    QR code utilizável, segue para o OCR.
     Em caso de falha, realiza retry; após 3 tentativas, define ocr_status = erro.
     """
     str_receipt_id = str(receipt_id)
@@ -404,11 +488,35 @@ def process_receipt_ocr(self: Any, receipt_id: str) -> dict[str, str]:
     try:
         storage = _get_storage()
         image_bytes = storage.download_receipt(tenant_id, object_key)
+        extraction = _get_invoice_extractor().execute(image_bytes)
 
-        if _custom_extractor is not None:
-            extracted_text = _custom_extractor(image_bytes)
-        else:
-            extracted_text = extract_text(image_bytes)
+        if extraction.source == ExtractionSource.QR_CODE:
+            outcome = _run_async(
+                _persist_sefaz_invoice(
+                    session_factory,
+                    tenant_id=tenant_id,
+                    receipt_uuid=receipt_uuid,
+                    object_key=object_key,
+                    extraction=extraction,
+                )
+            )
+            _failure_counts.pop(str_receipt_id, None)
+            final_status = (
+                "ignorado" if outcome == "ignored" else ReceiptOcrStatus.concluido.value
+            )
+            logger.info(
+                "NFC-e read from SEFAZ for receipt %s (%s)",
+                str_receipt_id,
+                outcome,
+                extra={
+                    "receipt_id": str_receipt_id,
+                    "ocr_status": final_status,
+                    "extraction_source": ExtractionSource.QR_CODE.value,
+                },
+            )
+            return {"receipt_id": str_receipt_id, "ocr_status": final_status}
+
+        extracted_text = extraction.ocr_result
 
         doc_id = _ocr_document_store.save(
             receipt_id=receipt_uuid,
