@@ -163,7 +163,7 @@ async def upsert_user(
         session.add(user)
     user.name = name
     user.email = email
-    user.hashed_password = hash_password("123456")
+    user.hashed_password = hash_password(get_settings().seed_password.get_secret_value())
     user.role = role
     user.is_active = True
     await session.flush()
@@ -588,8 +588,20 @@ def _seed_sqlite_sync(sync_database_url: str) -> None:
     print("Database seeded successfully (safe to run again).")
 
 
+def _ensure_seed_password_allowed(settings) -> None:
+    """S6-07: recusa semear com senha fraca quando o ambiente é produção."""
+    password = settings.seed_password.get_secret_value()
+    if settings.environment == "production" and (
+        password == "123456" or len(password) < 12
+    ):
+        raise SystemExit(
+            "Configure CREDLY_SEED_PASSWORD com 12+ caracteres para semear em produção."
+        )
+
+
 async def seed():
     settings = get_settings()
+    _ensure_seed_password_allowed(settings)
     if "sqlite" in settings.async_database_url:
         _seed_sqlite_sync(settings.sync_database_url)
         return
@@ -605,6 +617,7 @@ async def seed():
 
 if __name__ == "__main__":
     current_settings = get_settings()
+    _ensure_seed_password_allowed(current_settings)
     if "sqlite" in current_settings.async_database_url:
         _seed_sqlite_sync(current_settings.sync_database_url)
     else:
