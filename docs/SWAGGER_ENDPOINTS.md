@@ -121,8 +121,8 @@ Com `CREDLY_ENVIRONMENT=production` as três URLs acima ficam desligadas.
 | Método | Rota | Acesso | Descrição | Entrada | Respostas |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `POST` | `/trips` | Usuário de empresa (admin, financeiro, colaborador) | Abre uma viagem (`aberta`) com cidade de origem e data de início. | corpo: `TripCreate` | `201` `TripResponse`, `401`, `403`, `422` |
-| `GET` | `/trips` | Usuário de empresa (admin, financeiro, colaborador) | Lista viagens com paginação: admin vê a empresa toda, os demais só as próprias. | query: `page`, `page_size` | `200` `TripListResponse`, `401`, `403`, `422` |
-| `GET` | `/trips/{trip_id}` | Usuário de empresa: dono da viagem ou admin | Detalhe da viagem com despesas, totais por categoria e total geral. | - | `200` `TripDetailResponse`, `401`, `403`, `404`, `422` |
+| `GET` | `/trips` | Usuário de empresa (admin, financeiro, colaborador) | Lista viagens com paginação: admin e financeiro (somente leitura) veem a empresa toda; o colaborador só as próprias. | query: `page`, `page_size` | `200` `TripListResponse`, `401`, `403`, `422` |
+| `GET` | `/trips/{trip_id}` | Usuário de empresa: dono da viagem, admin ou financeiro (somente leitura) | Detalhe da viagem com despesas, totais por categoria e total geral. | - | `200` `TripDetailResponse`, `401`, `403`, `404`, `422` |
 | `PATCH` | `/trips/{trip_id}/close` | Usuário de empresa: dono da viagem ou admin | Encerra e envia para aprovação (`aguardando_aprovacao`). `409` enquanto houver despesa em `revisar` ou OCR pendente. | corpo: `TripClose` | `200` `TripCloseResponse`, `401`, `403`, `404`, `409`, `422` |
 | `POST` | `/trips/{trip_id}/approve` | Admin da empresa | Aprova a viagem. Proíbe autoaprovação; `409` se não estiver aguardando aprovação. | - | `200` `TripResponse`, `401`, `403`, `422` |
 | `POST` | `/trips/{trip_id}/reject` | Admin da empresa | Rejeita a viagem; o motivo (`reason`, até 500 caracteres) é obrigatório. | corpo: `RejectionRequest` | `200` `TripResponse`, `401`, `403`, `422` |
@@ -168,7 +168,7 @@ Com `CREDLY_ENVIRONMENT=production` as três URLs acima ficam desligadas.
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/analytics/dashboard` | Admin ou financeiro | Gasto por categoria e mês, aprovações pendentes, tempo médio de aprovação e previsões WMA. Com `from` e `to` (`AAAA-MM`) devolve só os campos do dashboard S6-06. | query: `from`, `to`, `months`, `horizon_months` | `200` `ManagerDashboardResponse`, `401`, `403`, `422` |
 | `GET` | `/analytics/forecasts` | Admin ou financeiro | Previsão por categoria (média móvel ponderada); parâmetros `months` e `horizon_months`. | query: `months`, `horizon_months` | `200` `[CategoryForecastSummaryResponse]`, `401`, `403`, `422` |
-| `POST` | `/analytics/forecasts/recalculate` | Admin ou financeiro | Recalcula e grava as previsões da empresa agora. | - | `200` `ManagerDashboardResponse`, `401`, `403`, `422` |
+| `POST` | `/analytics/forecasts/recalculate` | Somente admin (`financeiro` recebe `403`) | Recalcula e grava as previsões da empresa agora. | - | `200` `ManagerDashboardResponse`, `401`, `403`, `422` |
 
 ---
 

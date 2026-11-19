@@ -9,13 +9,13 @@ Este guia foi elaborado para que **clientes, colaboradores, gestores e administr
 O sistema possui duas empresas fictícias configuradas com 6 meses de histórico de viagens, despesas e políticas reais: **Aurora Alimentos** e **Boreal Tecnologia**.
 
 Todas as contas abaixo utilizam a senha padrão de demonstração:
-> **Senha padrão:** `123456` (ou a configurada em `CREDLY_SEED_PASSWORD`).
+> **Senha padrão:** `123456` (o valor de `CREDLY_SEED_PASSWORD` no `.env`, que o `.env.example` define como `123456` para desenvolvimento).
 
 | Papel | E-mail | Onde Acessar | O que pode fazer |
 | :--- | :--- | :--- | :--- |
 | **Colaborador** | `colaborador@aurora.example.com` | App Mobile ou `/login/colaborador` | Criar viagens, registrar despesas, tirar foto de notas e enviar prestação de contas. |
-| **Gestor / Admin** | `admin@aurora.example.com` | Web: `/login/admin-financeiro` | Aprovar/rejeitar viagens no Kanban, ver Dashboard de gastos e previsões. |
-| **Financeiro** | `financeiro1@aurora.example.com` | Web: `/login/admin-financeiro` | Segunda aprovação, visualização de reembolsos e auditoria financeira. |
+| **Gestor / Admin** | `admin@aurora.example.com` | Web: `/login/admin-financeiro` | Aprovar/rejeitar viagens no Kanban, ver Dashboard de gastos e previsões e recalcular a previsão. |
+| **Financeiro** | `financeiro1@aurora.example.com` | Web: `/login/admin-financeiro` | Somente leitura: consultar as viagens de toda a empresa e o Dashboard de gastos. Não aprova, não rejeita e não recalcula a previsão. |
 | **Admin Outro Tenant** | `admin@boreal.example.com` | Web: `/login/admin-financeiro` | Teste de isolamento multi-tenant (não enxerga dados da Aurora). |
 | **Super Admin** | `admin@credly.com` | Web: `/login/superadmin` | Visão global da plataforma, saúde dos serviços e status de tenants. |
 
@@ -82,7 +82,7 @@ O Kanban organiza todas as viagens do seu time em 4 colunas em tempo real:
 
 1. **Aguardando:** Viagens encerradas pelos colaboradores aguardando primeira análise.
 2. **Em análise:** Viagens abertas pelo gestor para conferência detalhada.
-3. **Aprovadas:** Viagens liberadas para reembolso ou pagamento.
+3. **Aprovadas:** Viagens aprovadas pelo gestor. O Credly não processa pagamentos nem reembolsos.
 4. **Rejeitadas:** Viagens reprovadas com apontamento de motivo.
 
 #### Como avaliar uma viagem:
@@ -118,6 +118,16 @@ O Dashboard oferece visão analítica consolidada das finanças da sua empresa:
 4. **Módulo Preditivo com IA / WMA (Média Móvel Ponderada):**
    - Projeção inteligente de despesas para os próximos 3 meses.
    - Utiliza pesos lineares ($1..N$) atribuindo maior relevância aos meses mais recentes, permitindo planejamento orçamentário seguro e antecipação de custos.
+   - O botão **"Recalcular previsão"** grava a previsão da empresa na hora e é exclusivo do Admin.
+
+### 3.3. Perfil Financeiro (somente leitura)
+
+O Financeiro entra pelo mesmo login (`/login/admin-financeiro`) e acessa:
+
+- **Dashboard** (`/app/financeiro/dashboard`): os mesmos indicadores, gráficos e previsão do Admin, sem o botão de recálculo nem os atalhos de aprovação.
+- **Viagens da empresa** (`/app/financeiro/viagens`): todas as viagens do tenant, com status, período e a decisão do gestor.
+
+O Financeiro não aprova nem rejeita viagens, não recalcula a previsão e não há módulo de pagamentos no produto.
 
 ---
 
