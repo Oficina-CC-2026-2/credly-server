@@ -37,6 +37,16 @@ x-api-environment: &api-environment
   # Painel e API são same-origin (/api); o app nativo não usa CORS.
   CREDLY_CORS_ALLOWED_ORIGINS: https://${HOMOLOG_DOMAIN:?}
   CREDLY_INVITATION_ACCEPTANCE_URL: https://${HOMOLOG_DOMAIN}/accept-invite
+  # Links dos e-mails de recuperação de senha (FRONTEND_URL/redefinir-senha).
+  CREDLY_FRONTEND_URL: https://${HOMOLOG_DOMAIN}
+  # E-mail de convite, recuperação de senha e aprovação. Sem CREDLY_SMTP_HOST o
+  # envio só é registrado no log (endereço mascarado, link omitido).
+  CREDLY_SMTP_HOST: ${CREDLY_SMTP_HOST:-}
+  CREDLY_SMTP_PORT: ${CREDLY_SMTP_PORT:-587}
+  CREDLY_SMTP_USERNAME: ${CREDLY_SMTP_USERNAME:-}
+  CREDLY_SMTP_PASSWORD: ${CREDLY_SMTP_PASSWORD:-}
+  CREDLY_SMTP_FROM: ${CREDLY_SMTP_FROM:-Credly <nao-responda@credly.local>}
+  CREDLY_SMTP_STARTTLS: ${CREDLY_SMTP_STARTTLS:-true}
   CREDLY_ACCESS_TOKEN_TTL_SECONDS: ${CREDLY_ACCESS_TOKEN_TTL_SECONDS:-300}
   CREDLY_REFRESH_TOKEN_TTL_SECONDS: ${CREDLY_REFRESH_TOKEN_TTL_SECONDS:-604800}
   CREDLY_LLM_BASE_URL: ${CREDLY_LLM_BASE_URL:-}

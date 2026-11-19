@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     refresh_token_ttl_seconds: int = Field(default=604800, ge=300)
     invitation_ttl_hours: int = Field(default=72, ge=1, le=720)
     invitation_acceptance_url: str = "http://localhost:5173/accept-invite"
+    # Base pública do painel; o link de recuperação de senha é <frontend_url>/redefinir-senha.
+    frontend_url: str = "http://localhost:5173"
+    password_reset_ttl_minutes: int = Field(default=60, ge=5, le=1440)
     mongo_url: SecretStr = SecretStr("mongodb://localhost:27017")
     mongo_db: str = "credly"
     object_storage_endpoint: str = "http://localhost:9000"
@@ -43,6 +46,10 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = "http://localhost:8081,http://127.0.0.1:8081"
     security_hsts_enabled: bool = False
     seed_password: SecretStr = SecretStr("123456")
+
+    @property
+    def password_reset_url(self) -> str:
+        return f"{self.frontend_url.rstrip('/')}/redefinir-senha"
 
     @property
     def cors_origins(self) -> list[str]:

@@ -9,10 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.invitations import (
     InvitationAlreadyUsed, InvitationConflict, InvitationExpired, InvitationNotFound,
 )
+from app.application.notifications import EmailSender
 from app.db.postgres.models import Invitation, InvitationStatus, Tenant, User, UserRole
+from app.infrastructure.notifications import email_sender_for
 from app.infrastructure.security import hash_password
 from app.modules.policies.default_policy import seed_default_policy
-from app.infrastructure.settings import get_settings
+from app.infrastructure.settings import Settings, get_settings
 
 logger = logging.getLogger("credly.notifications")
 
@@ -29,6 +31,41 @@ class ConsoleInvitationNotifier:
             logger.warning("[DEV NOTIFICATION] Convite enviado para %s: %s", email, acceptance_url)
         else:
             logger.info("Convite registrado para %s (link omitido do log)", _mask_email(email))
+
+
+class EmailInvitationNotifier:
+    """Entrega o convite pelo mesmo remetente das notificações de aprovação.
+
+    Com ``CREDLY_SMTP_HOST`` o e-mail sai por SMTP; sem ele, o remetente de console
+    registra o envio (em development com o link, nos demais ambientes sem ele).
+    A falha de entrega não desfaz o convite, que já foi gravado: o admin pode
+    reenviar por ``POST /invites/{id}/resend``.
+    """
+
+    SUBJECT = "[Credly] Você foi convidado para o Credly"
+
+    def __init__(self, sender: EmailSender) -> None:
+        self.sender = sender
+
+    async def send_invitation(self, email: str, acceptance_url: str) -> None:
+        body = (
+            "Olá,\n\n"
+            "Você foi convidado para acessar o Credly. Para ativar a conta e definir "
+            "a sua senha, abra o link abaixo:\n\n"
+            f"{acceptance_url}\n\n"
+            "O link é de uso único e expira. Se ele deixar de funcionar, peça um novo "
+            "convite ao administrador da sua empresa.\n\n"
+            "Se você não esperava este convite, ignore esta mensagem."
+        )
+        try:
+            await self.sender.send(to=email, subject=self.SUBJECT, body=body)
+        except Exception as exc:
+            # Sem o endereço nem a exceção completa no log: ela pode carregar o destinatário.
+            logger.error("Falha ao enviar e-mail de convite (%s)", type(exc).__name__)
+
+
+def invitation_notifier_for(settings: Settings) -> EmailInvitationNotifier:
+    return EmailInvitationNotifier(email_sender_for(settings))
 
 
 class SqlAlchemyInvitationRepository:

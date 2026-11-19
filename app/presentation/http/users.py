@@ -21,7 +21,7 @@ from app.application.users import (
 from app.core.middleware.tenant_context import tenant_context
 from app.db.mongo.privacy_audit import get_privacy_audit_collection
 from app.domain.auth import AuthenticatedUser
-from app.infrastructure.invitations import ConsoleInvitationNotifier, SqlAlchemyInvitationRepository
+from app.infrastructure.invitations import SqlAlchemyInvitationRepository, invitation_notifier_for
 from app.infrastructure.users import SqlAlchemyUserManagementRepository
 from app.presentation.http.dependencies import get_current_user
 
@@ -138,7 +138,7 @@ async def get_user_management_service(
 ) -> UserManagementService:
     settings = request.app.state.settings
     invitations = InvitationService(
-        SqlAlchemyInvitationRepository(session), ConsoleInvitationNotifier(),
+        SqlAlchemyInvitationRepository(session), invitation_notifier_for(settings),
         settings.invitation_acceptance_url, settings.invitation_ttl_hours,
     )
     return UserManagementService(

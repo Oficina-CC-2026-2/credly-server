@@ -12,7 +12,7 @@ from app.application.invitations import (
     InvitationNotFound, InvitationService,
 )
 from app.domain.auth import AuthenticatedUser
-from app.infrastructure.invitations import ConsoleInvitationNotifier, SqlAlchemyInvitationRepository
+from app.infrastructure.invitations import SqlAlchemyInvitationRepository, invitation_notifier_for
 from app.presentation.http.dependencies import get_current_user
 
 Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True,
@@ -77,7 +77,7 @@ async def get_invitation_service(
 ) -> InvitationService:
     settings = request.app.state.settings
     return InvitationService(
-        SqlAlchemyInvitationRepository(session), ConsoleInvitationNotifier(),
+        SqlAlchemyInvitationRepository(session), invitation_notifier_for(settings),
         settings.invitation_acceptance_url, settings.invitation_ttl_hours,
     )
 
