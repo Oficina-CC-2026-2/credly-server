@@ -74,7 +74,7 @@ Todas as contas usam a senha padrão: **`SenhaDemo123!`**.
 
 ## 📚 Documentação Adicional para o Cliente
 - 📖 **[Guia Completo do Usuário (Colaborador e Gestor)](docs/GUIA_DO_USUARIO.md):** Passo a passo visual de como abrir viagens, usar o OCR, aprovar no Kanban e interpretar projeções preditivas.
-- 📋 **[Catálogo Completo dos 72 Endpoints Swagger](docs/SWAGGER_ENDPOINTS.md):** Referência de todas as rotas, payloads, verbos e códigos de status HTTP.
+- 📋 **[Catálogo Completo dos 68 Endpoints Swagger](docs/SWAGGER_ENDPOINTS.md):** Referência de todas as rotas, acesso por papel, parâmetros, schemas e códigos de status HTTP.
 
 ---
 

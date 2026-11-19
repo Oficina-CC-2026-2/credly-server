@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    app_name: str = "Credly Server"
+    app_name: str = "Credly API - Gestão de Viagens e Despesas"
     app_version: str = "0.1.0"
     environment: Literal["development", "test", "production"] = "development"
     database_url: SecretStr | None = None

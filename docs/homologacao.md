@@ -24,6 +24,7 @@ vivem no repositório `credly-web` (ver `docs/homologacao-web.md` de lá).
                       rede "data" (internal: sem saída nem porta no host)
    api ──► db (Postgres 16)   mongo (MongoDB 7, auth)
        ──► redis (Redis 7, senha)   minio (bucket privado)
+   worker (Celery: OCR e QR code da NFC-e)    beat (Celery Beat: previsões 02:00 UTC)
    migrate (one-shot: alembic upgrade head)   minio-init (one-shot: bucket)
    seed (sob demanda, profile "seed")
 ```
@@ -46,7 +47,7 @@ vivem no repositório `credly-web` (ver `docs/homologacao-web.md` de lá).
 
 | Serviço | Imagem | Origem |
 |---|---|---|
-| api, migrate, seed | `ghcr.io/oficina-cc-2026-2/credly-server:homolog` | `Dockerfile` |
+| api, worker, beat, migrate, seed | `ghcr.io/oficina-cc-2026-2/credly-server:homolog` | `Dockerfile` |
 | minio, minio-init | `ghcr.io/oficina-cc-2026-2/credly-minio:homolog` | `docker/minio/Dockerfile` |
 | painel | `ghcr.io/oficina-cc-2026-2/credly-web:homolog` | `credly-web/Dockerfile` |
 | caddy, db, mongo, redis | oficiais (`caddy:2.10-alpine`, `postgres:16-alpine`, `mongo:7-jammy`, `redis:7-alpine`) | Docker Hub |
@@ -194,16 +195,16 @@ Mongo só são aplicadas quando o volume é criado; para trocá-las, resete
   inteira como `api_user` foi testado e **quebra o login**: `find_by_email` lê
   a tabela `"user"` (com `FORCE ROW LEVEL SECURITY`) sem tenant no contexto, e
   todo login responde 401. Mudar isso exige ajustar o código de autenticação.
-- **OCR/LLM fora do escopo.** As variáveis `CREDLY_LLM_*` ficam vazias. A API
-  sobe e o fluxo de comprovante funciona (URL pré-assinada, `PUT`, leitura,
-  despesa com `object_key`); a despesa fica com `ocr_status: "pendente"`
-  porque não há worker de OCR (S5-01). Além disso, `httpx`, usado por
-  `app/infrastructure/services/llm_provider.py`, é só dependência de
-  desenvolvimento e não existe na imagem.
-- **Endpoint S3 único (até o S6-01).** A API assina as URLs com
-  `https://S3_DOMAIN`, o mesmo host que o app usa. Quando o S6-01 for
-  integrado, adicione `CREDLY_OBJECT_STORAGE_INTERNAL_ENDPOINT: http://minio:9000`
-  ao bloco `x-api-environment` do Compose.
+- **OCR e previsões.** O `worker` (OCR com Tesseract e leitura do QR code da
+  NFC-e na SEFAZ) e o `beat` (recálculo diário das previsões) sobem com o
+  restante do Compose. A extração estruturada por LLM só roda se
+  `CREDLY_LLM_BASE_URL`, `CREDLY_LLM_API_KEY` e `CREDLY_LLM_MODEL` estiverem
+  preenchidas; vazias, as notas sem QR code legível terminam com
+  `ocr_status: "falhou"` depois de 3 tentativas. Confira com
+  `docker compose ... logs worker beat`.
+- **Endpoints S3.** A API assina as URLs com `https://S3_DOMAIN`, o mesmo host
+  que o app usa no `PUT`. O worker lê o comprovante por
+  `CREDLY_OBJECT_STORAGE_INTERNAL_ENDPOINT` (`http://minio:9000`).
 
 ## Checklist do critério de aceite
 
