@@ -42,6 +42,8 @@ class InvitationRepository(Protocol):
         expires_at: datetime, name: str | None = None,
     ): ...
     async def accept(self, token_hash: str, name: str | None, password: str): ...
+    async def list_by_tenant(self, tenant_id: UUID) -> list: ...
+    async def get(self, tenant_id: UUID, invitation_id: UUID): ...
 
 
 class InvitationNotifier(Protocol):
@@ -83,3 +85,22 @@ class InvitationService:
         return await self.repository.accept(
             hash_invitation_token(token), name.strip() if name else None, password
         )
+
+    async def list_for_tenant(self, tenant_id: UUID) -> list:
+        """Convites do tenant, mais recentes primeiro; os substituídos por reenvio ficam de fora."""
+        return await self.repository.list_by_tenant(tenant_id)
+
+    async def resend_existing(self, tenant_id: UUID, invitation_id: UUID):
+        """Reemite um convite do tenant (pendente ou expirado): revoga o antigo e envia um novo link."""
+        invitation = await self.repository.get(tenant_id, invitation_id)
+        if invitation is None:
+            raise InvitationNotFound("Convite não encontrado")
+        status = invitation.status.value
+        if status == "accepted":
+            raise InvitationAlreadyUsed("Convite já aceito")
+        if status == "revoked":
+            raise InvitationConflict("Convite substituído por um mais recente")
+        created = await self.issue(
+            tenant_id, invitation.email, invitation.role.value, name=invitation.name
+        )
+        return await self.repository.get(tenant_id, created.id)

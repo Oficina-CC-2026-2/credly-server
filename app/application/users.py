@@ -63,6 +63,8 @@ def is_anonymized(user) -> bool:
 
 MANAGED_ROLES = frozenset({"admin", "user"})
 PERSISTED_ROLE = {"admin": "admin", "user": "colaborador"}
+# Papel persistido -> papel da API de gestão de usuários e convites (colaborador aparece como "user").
+PUBLIC_ROLE = {"admin": "admin", "financeiro": "financeiro", "colaborador": "user"}
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 

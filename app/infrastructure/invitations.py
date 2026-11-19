@@ -104,6 +104,23 @@ class SqlAlchemyInvitationRepository:
         await self.session.refresh(invitation)
         return invitation
 
+    async def list_by_tenant(self, tenant_id: UUID) -> list[Invitation]:
+        await self._set_local("app.current_tenant", str(tenant_id))
+        rows = await self.session.scalars(
+            select(Invitation)
+            .where(Invitation.tenant_id == tenant_id,
+                   Invitation.status != InvitationStatus.revoked)
+            .order_by(Invitation.created_at.desc(), Invitation.id)
+        )
+        return list(rows.all())
+
+    async def get(self, tenant_id: UUID, invitation_id: UUID) -> Invitation | None:
+        await self._set_local("app.current_tenant", str(tenant_id))
+        return await self.session.scalar(
+            select(Invitation).where(Invitation.id == invitation_id,
+                                     Invitation.tenant_id == tenant_id)
+        )
+
     async def accept(self, token_hash: str, name: str | None, password: str) -> User:
         await self._set_local("app.current_invitation_token", token_hash)
         invitation = await self.session.scalar(
