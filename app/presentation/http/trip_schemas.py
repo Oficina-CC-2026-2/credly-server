@@ -338,6 +338,63 @@ class RejectionRequest(BaseModel):
     ]
 
 
+class PendingTripResponse(TripResponse):
+    """Item da fila de aprovação (S5-07) com o indicador de conformidade (S5-14)."""
+
+    expense_count: int = Field(ge=0)
+    total: Decimal
+    compliant: bool = Field(
+        description="Todas as despesas estão `conforme` com a política, sem rejeição, "
+        "revisão ou OCR pendente. Só viagens conformes entram na aprovação em lote."
+    )
+    noncompliance_reason: str | None = None
+
+
+class PendingTripListResponse(BaseModel):
+    items: list[PendingTripResponse]
+    page: int = Field(ge=1)
+    page_size: int = Field(ge=1, le=100)
+    total: int
+
+
+BATCH_APPROVAL_LIMIT = 50
+
+
+class BatchApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "trip_ids": [
+            "3f2a6c1e-9b7d-4e21-8a55-0c1d2e3f4a5b",
+            "7c8d9e0f-1a2b-4c3d-9e8f-7a6b5c4d3e2f",
+        ],
+    }]})
+
+    trip_ids: list[UUID] = Field(min_length=1, max_length=BATCH_APPROVAL_LIMIT)
+
+
+BatchSkipCode = Literal["nao_encontrada", "propria_viagem", "fora_da_fila", "nao_conforme"]
+
+
+class BatchSkippedTrip(BaseModel):
+    trip_id: UUID
+    code: BatchSkipCode
+    reason: str
+
+
+class BatchApprovalResponse(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{
+        "batch_id": "9a8b7c6d-5e4f-4a3b-2c1d-0e9f8a7b6c5d",
+        "approved": [TripResponse.model_config["json_schema_extra"]["examples"][0]
+                     | {"status": "aprovada", "end_date": "2026-10-24"}],
+        "skipped": [{
+            "trip_id": "7c8d9e0f-1a2b-4c3d-9e8f-7a6b5c4d3e2f",
+            "code": "nao_conforme",
+            "reason": "Há despesa com alerta ou violação de política",
+        }],
+    }]})
+
+    batch_id: UUID
+    approved: list[TripResponse]
+    skipped: list[BatchSkippedTrip]
 def _error(description: str, detail: str) -> dict[str, Any]:
     return {
         "model": ErrorResponse,

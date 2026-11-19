@@ -303,13 +303,57 @@ tenant. A resposta da despesa contém o resultado real do motor de políticas.
 
 O [contrato de persistência e leitura](docs/s5-03-ocr-persistence.md) documenta a integração com o worker, os estados e a consulta autenticada `GET /expenses/{expense_id}/ocr`.
 
-### Aprovação de viagens e despesas
+### Aprovação de viagens e despesas — S5-07 e S5-08
 
-Ao encerrar uma viagem, a API muda seu estado para `aguardando_aprovacao`, desde
-que nenhuma despesa esteja em `processando` ou `revisar`. Usuários `admin` do
-mesmo tenant decidem por viagem ou despesa nas rotas `/approve` e `/reject`.
-Rejeições exigem motivo, e o gestor não pode decidir a própria viagem. Cada
-decisão registra no MongoDB quem decidiu, quando, o estado anterior e o novo.
+Ao encerrar uma viagem (`PATCH /trips/{id}/close`), a API muda seu estado para
+`aguardando_aprovacao`. O envio é bloqueado com `409` enquanto alguma despesa
+estiver em `revisar` ou com a nota ainda no OCR (`receipt.ocr_status` em
+`pendente` ou `processando`).
+
+| Método | Rota | Quem | Resultado |
+|---|---|---|---|
+| GET | `/approvals/trips` | `admin` | fila do tenant em `aguardando_aprovacao`, sem as viagens do próprio aprovador; cada item traz `compliant`, e `compliant_only=true` filtra só as conformes |
+| POST | `/trips/{id}/approve` | `admin` | viagem `aprovada` |
+| POST | `/approvals/trips/approve` | `admin` | aprova em lote até 50 viagens conformes; as demais voltam em `skipped` com o motivo |
+| POST | `/trips/{id}/reject` | `admin` | viagem `rejeitada`; corpo `{"reason": "..."}` obrigatório |
+| POST | `/expenses/{id}/approve` | `admin` | despesa `aprovada` |
+| POST | `/expenses/{id}/reject` | `admin` | despesa `rejeitada`; motivo obrigatório |
+
+O aprovador é qualquer `admin` do mesmo tenant (o tenant vem do token), e
+ninguém decide a própria viagem nem as despesas dela. Cada decisão grava na
+coleção `approval_audit` do MongoDB quem decidiu, quando, o motivo e os
+estados anterior e posterior. Se a trilha de auditoria falhar, a decisão é
+desfeita e a API responde `503`.
+
+Uma viagem é **conforme** (apta à aprovação em lote da S5-14) quando todas as
+despesas têm `policy_status = conforme`, nenhuma foi rejeitada e nenhuma está em
+`revisar` ou com a nota no OCR. O lote é parcial por regra de negócio: as
+viagens aptas são aprovadas e as demais voltam com `code` (`nao_encontrada`,
+`propria_viagem`, `fora_da_fila` ou `nao_conforme`) e motivo. Para falha de
+infraestrutura vale tudo ou nada: se a auditoria falhar, nenhuma é aprovada
+(`503`). Cada aprovação gera sua auditoria com o mesmo `batch_id` e a
+notificação ao dono.
+
+### Notificações de aprovação — S5-12 e S5-15
+
+Os eventos da S5-07 e da S5-08 geram notificações com o resumo consolidado por
+categoria (total e quantidade de despesas):
+
+| Evento | Quem recebe | In-app | E-mail |
+|---|---|---|---|
+| Viagem enviada para aprovação | `admin` ativos do tenant, menos o dono | sim | sim |
+| Viagem aprovada ou rejeitada (com motivo) | dono da viagem | sim | sim |
+| Despesa aprovada ou rejeitada (com motivo) | dono da viagem | sim | não, para não gerar spam na aprovação em lote (S5-14) |
+
+As notificações in-app ficam na coleção `notifications` do MongoDB e são lidas
+pelo próprio usuário, com tenant e usuário vindos do token:
+`GET /notifications` (`unread_only`, `page`, `page_size`; devolve `unread_count`),
+`POST /notifications/{id}/read` e `POST /notifications/read-all`.
+
+O e-mail usa SMTP quando `CREDLY_SMTP_HOST` está definido (veja `.env.example`).
+Sem host, o envio só é registrado no log, com o endereço mascarado. A entrega
+acontece depois do commit, em background: falha de e-mail ou do MongoDB é
+registrada no log e não desfaz o envio nem a decisão.
 
 ### Rotas de sistema
 

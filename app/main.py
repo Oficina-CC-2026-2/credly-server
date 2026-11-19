@@ -23,6 +23,7 @@ from app.presentation.http.routes import create_system_router
 from app.presentation.http.sprint3 import tenants, categories, onboarding
 from app.presentation.http.uploads import router as uploads_router
 from app.presentation.http.trips import router as trips_router
+from app.presentation.http.notifications import router as notifications_router
 from app.presentation.http.analytics import router as analytics_router
 from app.core.object_storage import S3ReceiptStorage
 from app.core.middleware.security_headers import SecurityHeadersMiddleware
@@ -206,6 +207,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(onboarding)
     application.include_router(uploads_router)
     application.include_router(trips_router)
+    application.include_router(notifications_router)
     application.include_router(analytics_router)
     return application
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
@@ -14,13 +14,73 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.middleware.tenant_context import tenant_context
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
+from app.modules.analytics.dashboard import (
+    MAX_MONTHS,
+    InvalidPeriod,
+    build_manager_dashboard,
+    resolve_period,
+)
 from app.modules.analytics.service import (
     compute_and_save_forecasts_for_tenant,
-    get_manager_dashboard,
+    get_manager_dashboard as get_predictive_dashboard,
 )
 from app.presentation.http.dependencies import get_current_user
+from app.presentation.http.trip_schemas import UNAUTHORIZED, _error
+
+MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
 
 
+# --- S6-06 Dashboard Models (Artur) ---
+class DashboardPeriod(BaseModel):
+    start: str
+    end: str
+    timezone: str
+
+
+class DashboardCategoryTotal(BaseModel):
+    category_id: UUID
+    category_name: str
+    amount: Decimal
+    expense_count: int
+
+
+class DashboardMonthTotal(BaseModel):
+    month: str
+    amount: Decimal
+    expense_count: int
+
+
+class DashboardPendingTrip(BaseModel):
+    trip_id: UUID
+    user_id: UUID | None = None
+    user_name: str
+    origin_city: str
+    start_date: date | None = None
+    end_date: date | None = None
+    submitted_at: datetime | None = None
+    waiting_seconds: int | None = None
+    amount: Decimal
+
+
+class DashboardPending(BaseModel):
+    count: int
+    amount: Decimal
+    oldest: list[DashboardPendingTrip] = Field(default_factory=list)
+
+
+class DashboardMonthApprovalTime(BaseModel):
+    month: str
+    average_seconds: int | None = None
+    decided_trips: int = 0
+
+
+class DashboardApprovalTime(BaseModel):
+    average_seconds: int | None = None
+    decided_trips: int = 0
+    by_month: list[DashboardMonthApprovalTime] = Field(default_factory=list)
+
+
+# --- S6-13 Predictive Dashboard Models (Lucas) ---
 class CategorySpendingItem(BaseModel):
     category_id: UUID
     category_name: str
@@ -38,7 +98,7 @@ class MonthlyCategoryAmountItem(BaseModel):
 class MonthlySpendingItem(BaseModel):
     month: str
     total_amount: Decimal
-    by_category: list[MonthlyCategoryAmountItem]
+    by_category: list[MonthlyCategoryAmountItem] = Field(default_factory=list)
 
 
 class PendingApprovalTripItem(BaseModel):
@@ -78,20 +138,32 @@ class CategoryForecastSummaryResponse(BaseModel):
     next_month_predicted_amount: Decimal
     method: str
     window_months: int
-    predictions: list[CategoryPredictionPoint]
+    predictions: list[CategoryPredictionPoint] = Field(default_factory=list)
 
 
+# Unified Dashboard Response
 class ManagerDashboardResponse(BaseModel):
-    tenant_id: UUID
-    total_spent: Decimal
-    spending_by_category: list[CategorySpendingItem]
-    spending_by_month: list[MonthlySpendingItem]
-    pending_approval_count: int
-    pending_approval_trips: list[PendingApprovalTripItem]
-    average_approval_time_hours: float
-    approved_trips_count: int
-    forecasts: list[ForecastRecordResponse]
-    forecast_by_category: list[CategoryForecastSummaryResponse]
+    # Artur's S6-06 fields
+    period: DashboardPeriod | None = None
+    currency: str = "BRL"
+    amount: Decimal | None = None
+    expense_count: int | None = None
+    by_category: list[DashboardCategoryTotal] = Field(default_factory=list)
+    by_month: list[DashboardMonthTotal] = Field(default_factory=list)
+    pending_approval: DashboardPending | None = None
+    approval_time: DashboardApprovalTime | None = None
+
+    # Lucas's S6-06/S6-13 fields
+    tenant_id: UUID | None = None
+    total_spent: Decimal | None = None
+    spending_by_category: list[CategorySpendingItem] = Field(default_factory=list)
+    spending_by_month: list[MonthlySpendingItem] = Field(default_factory=list)
+    pending_approval_count: int | None = None
+    pending_approval_trips: list[PendingApprovalTripItem] = Field(default_factory=list)
+    average_approval_time_hours: float | None = None
+    approved_trips_count: int | None = None
+    forecasts: list[ForecastRecordResponse] = Field(default_factory=list)
+    forecast_by_category: list[CategoryForecastSummaryResponse] = Field(default_factory=list)
 
 
 class RecalculateForecastsRequest(BaseModel):
@@ -106,18 +178,18 @@ async def get_analytics_session(request: Request) -> AsyncGenerator[AsyncSession
         yield session
 
 
-async def require_manager_user(
+async def require_manager(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> AsyncGenerator[AuthenticatedUser, None]:
     if current_user.tenant_id is None:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            "Acesso restrito a gestores vinculados a um tenant",
+            "Apenas admin e financeiro veem o dashboard",
         )
     if current_user.role not in ("admin", "financeiro"):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            "Operação permitida apenas para gestores (admin ou financeiro)",
+            "Apenas admin e financeiro veem o dashboard",
         )
     token = tenant_context.set(str(current_user.tenant_id))
     try:
@@ -126,38 +198,173 @@ async def require_manager_user(
         tenant_context.reset(token)
 
 
-ManagerUser = Annotated[AuthenticatedUser, Depends(require_manager_user)]
+Manager = Annotated[AuthenticatedUser, Depends(require_manager)]
 AnalyticsSession = Annotated[AsyncSession, Depends(get_analytics_session)]
 
-router = APIRouter(prefix="/analytics", tags=["Analytics e Dashboard Preditivo"])
+router = APIRouter(prefix="/analytics", tags=["Dashboard do Gestor e Módulo Preditivo"])
 
 
-@router.get("/dashboard", response_model=ManagerDashboardResponse)
+def _month(value: date) -> str:
+    return value.strftime("%Y-%m")
+
+
+@router.get(
+    "/dashboard",
+    response_model=ManagerDashboardResponse,
+    summary="Dashboard do Gestor",
+    description=(
+        "Gastos por categoria e por mês, viagens aguardando aprovação, tempo médio de "
+        "decisão e projeções preditivas, sempre do tenant do token. Admin e Financeiro."
+    ),
+    responses={
+        401: UNAUTHORIZED,
+        403: _error(
+            "Super Admin, tenant suspenso ou perfil sem acesso ao dashboard.",
+            "Apenas admin e financeiro veem o dashboard",
+        ),
+        422: _error(
+            "Mês inválido, `from` depois de `to` ou intervalo acima do limite.",
+            "O mês inicial deve ser igual ou anterior ao final",
+        ),
+    },
+)
 async def read_manager_dashboard(
-    user: ManagerUser,
+    user: Manager,
     session: AnalyticsSession,
+    first: Annotated[str | None, Query(alias="from", pattern=MONTH_PATTERN)] = None,
+    last: Annotated[str | None, Query(alias="to", pattern=MONTH_PATTERN)] = None,
     months: int = Query(default=6, ge=1, le=24),
     horizon_months: int = Query(default=3, ge=1, le=12),
 ) -> ManagerDashboardResponse:
     assert user.tenant_id is not None
-    data = await get_manager_dashboard(
+    now = datetime.now(timezone.utc)
+
+    if first is not None or last is not None:
+        try:
+            period = resolve_period(first, last, now)
+        except InvalidPeriod as error:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(error)) from None
+        dashboard = await build_manager_dashboard(session, user.tenant_id, period, now)
+        return ManagerDashboardResponse(
+            period=DashboardPeriod(
+                start=_month(period.first_month),
+                end=_month(period.last_month),
+                timezone="America/Sao_Paulo",
+            ),
+            currency="BRL",
+            amount=dashboard.amount,
+            expense_count=dashboard.expense_count,
+            by_category=[DashboardCategoryTotal(**vars(item)) for item in dashboard.by_category],
+            by_month=[
+                DashboardMonthTotal(
+                    month=_month(item.month),
+                    amount=item.amount,
+                    expense_count=item.expense_count,
+                )
+                for item in dashboard.by_month
+            ],
+            pending_approval=DashboardPending(
+                count=dashboard.pending_count,
+                amount=dashboard.pending_amount,
+                oldest=[DashboardPendingTrip(**vars(item)) for item in dashboard.oldest_pending],
+            ),
+            approval_time=DashboardApprovalTime(
+                average_seconds=dashboard.average_approval_seconds,
+                decided_trips=dashboard.decided_trips,
+                by_month=[
+                    DashboardMonthApprovalTime(
+                        month=_month(item.month),
+                        average_seconds=item.average_seconds,
+                        decided_trips=item.decided_trips,
+                    )
+                    for item in dashboard.approval_by_month
+                ],
+            ),
+            tenant_id=user.tenant_id,
+        )
+
+    # Chamada padrão (sem filtro from/to explícito): calcula dados analíticos e preditivos
+    data = await get_predictive_dashboard(
         session,
         user.tenant_id,
         months=months,
         horizon_months=horizon_months,
     )
+
+    # Popula também os campos do formato S6-06 a partir dos dados agregados
+    by_category_totals = [
+        DashboardCategoryTotal(
+            category_id=cat["category_id"],
+            category_name=cat["category_name"],
+            amount=cat["total_amount"],
+            expense_count=cat["expense_count"],
+        )
+        for cat in data.get("spending_by_category", [])
+    ]
+    by_month_totals = [
+        DashboardMonthTotal(
+            month=m["month"],
+            amount=m["total_amount"],
+            expense_count=sum(1 for _ in m.get("by_category", [])),
+        )
+        for m in data.get("spending_by_month", [])
+    ]
+    oldest_pending_trips = [
+        DashboardPendingTrip(
+            trip_id=t["trip_id"],
+            user_id=t.get("user_id"),
+            user_name=t.get("user_name", "Colaborador"),
+            origin_city=t.get("origin_city", ""),
+            start_date=t.get("start_date"),
+            end_date=t.get("end_date"),
+            submitted_at=t.get("closed_at"),
+            waiting_seconds=int(t.get("waiting_seconds", 0)) if t.get("waiting_seconds") else None,
+            amount=t.get("total_amount", Decimal("0.00")),
+        )
+        for t in data.get("pending_approval_trips", [])
+    ]
+
+    total_amount = data.get("total_spent", Decimal("0.00"))
+    total_expenses = sum(item.expense_count for item in by_category_totals)
+    pending_amount = sum((t.amount for t in oldest_pending_trips), Decimal("0.00"))
+
+    data.update({
+        "period": DashboardPeriod(
+            start=by_month_totals[0].month if by_month_totals else _month(now.date()),
+            end=by_month_totals[-1].month if by_month_totals else _month(now.date()),
+            timezone="America/Sao_Paulo",
+        ),
+        "currency": "BRL",
+        "amount": total_amount,
+        "expense_count": total_expenses,
+        "by_category": by_category_totals,
+        "by_month": by_month_totals,
+        "pending_approval": DashboardPending(
+            count=data.get("pending_approval_count", len(oldest_pending_trips)),
+            amount=pending_amount,
+            oldest=oldest_pending_trips,
+        ),
+        "approval_time": DashboardApprovalTime(
+            average_seconds=int(data.get("average_approval_time_hours", 0) * 3600)
+            if data.get("average_approval_time_hours")
+            else None,
+            decided_trips=data.get("approved_trips_count", 0),
+            by_month=[],
+        ),
+    })
+
     return ManagerDashboardResponse(**data)
 
 
 @router.get("/forecasts", response_model=list[CategoryForecastSummaryResponse])
 async def list_category_forecasts(
-    user: ManagerUser,
+    user: Manager,
     session: AnalyticsSession,
     months: int = Query(default=6, ge=1, le=24),
     horizon_months: int = Query(default=3, ge=1, le=12),
 ) -> list[CategoryForecastSummaryResponse]:
     assert user.tenant_id is not None
-    data = await get_manager_dashboard(
+    data = await get_predictive_dashboard(
         session,
         user.tenant_id,
         months=months,
@@ -172,7 +379,7 @@ async def list_category_forecasts(
     status_code=status.HTTP_200_OK,
 )
 async def recalculate_category_forecasts(
-    user: ManagerUser,
+    user: Manager,
     session: AnalyticsSession,
     body: RecalculateForecastsRequest | None = None,
 ) -> ManagerDashboardResponse:
@@ -186,7 +393,7 @@ async def recalculate_category_forecasts(
         horizon_months=req.horizon_months,
     )
     await session.commit()
-    data = await get_manager_dashboard(
+    data = await get_predictive_dashboard(
         session,
         user.tenant_id,
         months=req.window_months,

@@ -32,6 +32,14 @@ class Settings(BaseSettings):
     object_storage_region: str = "us-east-1"
     receipt_url_ttl_seconds: int = Field(default=300, ge=1, le=900)
     receipt_max_size_bytes: int = Field(default=10 * 1024 * 1024, ge=1)
+    # S5-15: sem smtp_host, o e-mail de notificação só é registrado no log (com endereço mascarado).
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from: str = "Credly <nao-responda@credly.local>"
+    smtp_starttls: bool = True
+    smtp_timeout_seconds: int = Field(default=10, ge=1, le=60)
     cors_allowed_origins: str = "http://localhost:8081,http://127.0.0.1:8081"
     security_hsts_enabled: bool = False
     seed_password: SecretStr = SecretStr("123456")

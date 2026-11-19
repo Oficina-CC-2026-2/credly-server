@@ -157,6 +157,7 @@ class ApprovalAuditCollection(Protocol):
         antes: dict[str, Any],
         depois: dict[str, Any],
         data: datetime | None = None,
+        batch_id: str | None = None,
     ) -> dict[str, Any]:
         ...
 
@@ -344,9 +345,9 @@ def get_receipt_ocr_collection(settings: Settings | None = None) -> MongoReceipt
 def get_approval_audit_collection(
     settings: Settings | None = None,
 ) -> ApprovalAuditCollection:
+    """Trilha de auditoria das decisões de aprovação (S5-08)."""
     app_settings = settings or get_settings()
     if app_settings.environment == "test":
         return _test_approval_audit_collection
 
-    database = _mongo_database(app_settings)
-    return MongoApprovalAuditCollection(database["approval_audit"])
+    return MongoApprovalAuditCollection(_mongo_database(app_settings)["approval_audit"])
