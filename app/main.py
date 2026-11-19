@@ -87,41 +87,59 @@ def build_login(settings: Settings, sessions: async_sessionmaker | None,
                               settings.refresh_token_ttl_seconds), limiter)
 
 
+# Os nomes abaixo precisam ser idênticos às `tags` dos routers, senão o Swagger
+# mostra a tag sem descrição (tests/test_openapi_tags.py garante a correspondência).
 OPENAPI_TAGS = [
     {
         "name": "Autenticação",
         "description": "Ciclo de vida de sessão: login JWT com Argon2id, renovação com refresh token, logout seguro e consulta de perfil `/auth/me`.",
     },
     {
-        "name": "Viagens e Despesas",
-        "description": "Gestão de viagens corporativas e registro de despesas, com cálculo automático de conformidade frente às políticas.",
+        "name": "Viagens e despesas",
+        "description": "Viagens corporativas, registro de despesas com avaliação automática de conformidade, resultado e correção manual do OCR/NFC-e, e fluxo de aprovação do gestor (individual, em lote, rejeição com motivo obrigatório).",
     },
     {
-        "name": "Aprovações e Decisão do Gestor",
-        "description": "Fluxo de aprovação individual, aprovação em lote, rejeição com motivo obrigatório e trilha de auditoria imutável.",
-    },
-    {
-        "name": "OCR e Comprovantes",
-        "description": "Leitura de comprovantes fiscais, leitura de NFC-e via SEFAZ, correção manual de dados pelo colaborador e URLs seguras S3.",
+        "name": "Upload de notas",
+        "description": "URLs pré-assinadas S3/MinIO para enviar e ler comprovantes (JPEG, PNG ou PDF), sempre isoladas por tenant.",
     },
     {
         "name": "Dashboard do Gestor e Módulo Preditivo",
         "description": "Agregados gerenciais em tempo real por categoria/mês, tempo médio de aprovação e projeções preditivas via Média Móvel Ponderada (WMA).",
     },
     {
-        "name": "Políticas Corporativas",
+        "name": "Políticas de reembolso",
         "description": "Definição de regras de teto, categorias bloqueadas, exigência de notas e simulador de despesas sem persistência.",
     },
     {
-        "name": "Empresa e Usuários",
-        "description": "Gestão de colaboradores, convites, dados cadastrais da empresa e anonimização de titulares desligados (LGPD).",
+        "name": "Usuários",
+        "description": "Gestão de colaboradores da empresa: convite, importação por CSV, edição, desativação e anonimização de titulares desligados (LGPD).",
     },
     {
-        "name": "Super Admin",
-        "description": "Painel global da plataforma com visão agregada de todos os tenants, saúde dos serviços e monitoramento de falhas.",
+        "name": "Convites",
+        "description": "Emissão, reenvio e aceite de convites do primeiro Admin de cada empresa.",
     },
     {
-        "name": "Sistema e Saúde",
+        "name": "Tenants",
+        "description": "Cadastro das empresas clientes: criação, consulta, edição e suspensão/reativação.",
+    },
+    {
+        "name": "Categorias",
+        "description": "Categorias de despesa da empresa usadas pelas viagens e pelas políticas.",
+    },
+    {
+        "name": "Onboarding",
+        "description": "Progresso do assistente de configuração inicial da empresa.",
+    },
+    {
+        "name": "Notificações",
+        "description": "Notificações internas do usuário: listagem, marcação como lida e leitura em massa.",
+    },
+    {
+        "name": "Dashboard Super Admin",
+        "description": "Painel global da plataforma com métricas agregadas de todos os tenants e monitoramento de falhas de comprovantes.",
+    },
+    {
+        "name": "system",
         "description": "Healthchecks liveness (`/health`) e readiness (`/health/ready`) com monitoramento ativo de Postgres, MongoDB, Redis e MinIO.",
     },
 ]
@@ -199,7 +217,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     production = app_settings.environment == "production"
     application = FastAPI(
-        title="Credly API — Gestão de Viagens e Despesas",
+        title=app_settings.app_name,
         description=API_DESCRIPTION,
         version=app_settings.app_version,
         openapi_tags=OPENAPI_TAGS,
