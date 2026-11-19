@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import smtplib
+import ssl
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from typing import Any
@@ -146,7 +147,9 @@ class SmtpEmailSender:
         s = self.settings
         with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=s.smtp_timeout_seconds) as smtp:
             if s.smtp_starttls:
-                smtp.starttls()
+                # Contexto padrão: verifica a cadeia e o nome do servidor (o starttls() sem
+                # contexto não valida nada, e links de redefinição e credenciais passam por aqui).
+                smtp.starttls(context=ssl.create_default_context())
             if s.smtp_username and s.smtp_password is not None:
                 smtp.login(s.smtp_username, s.smtp_password.get_secret_value())
             smtp.send_message(message)
