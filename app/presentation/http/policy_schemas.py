@@ -6,9 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.db.postgres.models import PolicyRuleType
-
-
-Money = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+from app.presentation.http.money import Money
 PolicyName = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
