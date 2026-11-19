@@ -68,8 +68,10 @@ class SqlAlchemyPasswordResetRepository:
         if newest is not None and now - _aware(newest.created_at) < min_interval:
             await self.session.rollback()
             return False
-        for token in pending:  # só o link mais recente vale
-            token.used_at = now
+        # Links já emitidos continuam válidos até expirar ou serem usados (`consume` queima
+        # todos os pendentes da conta). Revogar aqui deixaria qualquer um que souber o e-mail
+        # invalidar, a cada minuto, o link que a vítima está prestes a abrir; o cooldown e o
+        # limiter por IP e e-mail já contêm o volume.
         self.session.add(PasswordResetToken(
             tenant_id=target.tenant_id, user_id=target.user_id,
             token_hash=token_hash, expires_at=expires_at,

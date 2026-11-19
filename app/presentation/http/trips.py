@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
+from app.application.approval_audit import RecordingAudit
 from app.application.notifications import (
     ApprovalNotifier,
     CategoryLine,
@@ -86,7 +87,10 @@ logger = logging.getLogger("credly.notifications")
 
 
 async def session(request: Request) -> AsyncSession:
-    session_maker = getattr(request.app.state, "sessions", None) or async_session_factory
+    # Sessão com RLS: o engine de app.db.session faz SET ROLE api_user e injeta app.current_tenant
+    # no checkout. `app.state.sessions` (engine do lifespan, dono do schema) ignora o RLS e nunca
+    # entra aqui; os testes injetam outro factory em `app.state.tenant_sessions`.
+    session_maker = getattr(request.app.state, "tenant_sessions", None) or async_session_factory
     async with session_maker() as s:
         yield s
 
@@ -123,6 +127,9 @@ def get_approval_audit_collection_dep() -> ApprovalAuditCollection:
 # só lê: decidir (aprovar/rejeitar) continua exclusivo de `admin` (Approver).
 TRIP_READ_ALL_ROLES = ("admin", "financeiro", "super_admin")
 DEFAULT_TRIP_LIMIT = 50
+# Teto de paginação: um OFFSET acima de int64 estoura no driver (500) em vez de virar 422.
+MAX_OFFSET = 1_000_000
+MAX_PAGE = 100_000
 
 Approver = Annotated[AuthenticatedUser, Depends(require_approver)]
 Notifier = Annotated[ApprovalNotifier, Depends(get_approval_notifier)]
@@ -354,14 +361,14 @@ async def create_trip(
 async def list_trips(
     user: TenantUser,
     db: Session,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     page_size: int = Query(20, ge=1, le=100),
     status_filter: TripStatus | None = Query(None, alias="status"),
     from_date: date | None = Query(None, alias="from"),
     to_date: date | None = Query(None, alias="to"),
     user_id: UUID | None = Query(None),
     limit: int | None = Query(None, ge=1, le=200),
-    offset: int | None = Query(None, ge=0),
+    offset: int | None = Query(None, ge=0, le=MAX_OFFSET),
 ) -> TripListResponse:
     if from_date is not None and to_date is not None and from_date > to_date:
         raise HTTPException(
@@ -859,7 +866,7 @@ async def _expenses_by_trip(
 async def list_pending_approvals(
     user: Approver,
     db: Session,
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     page_size: int = Query(20, ge=1, le=100),
     compliant_only: bool = Query(False),
 ) -> PendingTripListResponse:
@@ -895,6 +902,22 @@ async def list_pending_approvals(
     return PendingTripListResponse(items=items, page=page, page_size=page_size, total=total)
 
 
+async def _compensate_audit(audit: ApprovalAuditCollection) -> None:
+    compensate = getattr(audit, "compensate", None)
+    if compensate is not None:
+        await compensate()
+
+
+async def _commit_decision(db: AsyncSession, audit: ApprovalAuditCollection) -> None:
+    """Commit; se falhar, compensa a trilha já gravada no Mongo (fora da transação)."""
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        await _compensate_audit(audit)
+        raise
+
+
 async def _record_decision(
     db: AsyncSession,
     audit: ApprovalAuditCollection,
@@ -905,6 +928,7 @@ async def _record_decision(
         await audit.record(**fields)
     except Exception:
         await db.rollback()
+        await _compensate_audit(audit)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "Trilha de auditoria indisponível; a decisão não foi registrada",
@@ -999,11 +1023,12 @@ async def _decide_trip(
     notifier: ApprovalNotifier,
     background: BackgroundTasks,
 ) -> TripResponse:
+    audit = RecordingAudit(audit)
     trip = await _trip_for_decision(trip_id, user, db)
     if decision == TripStatus.aprovada:
         await _refuse_trip_with_rejected_expense(trip, db)
     await _apply_trip_decision(trip, decision, reason, user, db, audit)
-    await db.commit()
+    await _commit_decision(db, audit)
     await db.refresh(trip)
     snapshot = await _trip_snapshot(db, trip)
     if snapshot is not None:
@@ -1063,6 +1088,7 @@ async def approve_trips_batch(
     notifier: Notifier,
     background: BackgroundTasks,
 ) -> BatchApprovalResponse:
+    audit = RecordingAudit(audit)
     requested = list(dict.fromkeys(body.trip_ids))  # remove repetidos, mantém a ordem
     # Ordem estável no lock evita deadlock entre dois lotes concorrentes.
     locked = (
@@ -1101,7 +1127,7 @@ async def approve_trips_batch(
             approved.append(trip)
 
     if approved:
-        await db.commit()
+        await _commit_decision(db, audit)
         decided_by = await _approver_name(db, user)
         for trip in approved:
             await db.refresh(trip)
@@ -1179,6 +1205,7 @@ async def _decide_expense(
     notifier: ApprovalNotifier,
     background: BackgroundTasks,
 ) -> ExpenseResponse:
+    audit = RecordingAudit(audit)
     expense = await _expense_for_decision(expense_id, user, db)
     before = _expense_audit_snapshot(expense)
     expense.status = decision
@@ -1196,7 +1223,7 @@ async def _decide_expense(
         antes=before,
         depois=after,
     )
-    await db.commit()
+    await _commit_decision(db, audit)
     await db.refresh(expense)
     owner = await db.scalar(
         select(User).where(User.id == expense.trip.user_id, User.tenant_id == expense.tenant_id)

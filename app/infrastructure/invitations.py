@@ -143,6 +143,9 @@ class SqlAlchemyInvitationRepository:
         tenant = await self.session.get(Tenant, invitation.tenant_id)
         if tenant is None:
             raise InvitationNotFound("Tenant do convite não encontrado")
+        if tenant.status == "suspenso":
+            # Convite antigo (72 h) não desfaz a suspensão decidida pelo super admin.
+            raise InvitationConflict("Empresa suspensa; o convite não pode ser aceito")
         resolved_name = invitation.name or (name.strip() if name else "")
         if not resolved_name:
             raise InvitationConflict("Nome é obrigatório para aceitar o convite")
@@ -150,10 +153,15 @@ class SqlAlchemyInvitationRepository:
                     hashed_password=hash_password(password), role=invitation.role,
                     is_active=True)
         self.session.add(user)
-        tenant.status = "ativo"
+        first_activation = tenant.status == "pendente"
+        if first_activation:
+            tenant.status = "ativo"
         invitation.status = InvitationStatus.accepted
         invitation.accepted_at = now
-        await seed_default_policy(self.session, tenant.id, tenant.name)
+        if first_activation:
+            # Política e categorias padrão só na ativação da empresa: nos convites seguintes
+            # recriá-las desfaria a desativação deliberada feita pelo admin.
+            await seed_default_policy(self.session, tenant.id, tenant.name)
         try:
             await self.session.commit()
         except IntegrityError as exc:

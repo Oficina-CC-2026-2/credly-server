@@ -6,8 +6,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.auth import AuthUnavailable
 from app.application.password_reset import (
-    InvalidResetToken, PasswordResetNotifier, PasswordResetService,
+    InvalidResetToken, PasswordResetNotifier, PasswordResetService, hash_reset_token,
 )
 from app.infrastructure.password_reset import (
     SqlAlchemyPasswordResetRepository, password_reset_notifier_for,
@@ -68,6 +69,35 @@ async def get_password_reset_service(
 router = APIRouter(prefix="/auth/password", tags=["Autenticação"])
 Service = Annotated[PasswordResetService, Depends(get_password_reset_service)]
 
+RATE_LIMIT_WINDOW_SECONDS = 15 * 60
+IP_ATTEMPTS = 10
+SUBJECT_ATTEMPTS = 5  # por e-mail (forgot) ou por token (reset), exista ou não
+
+
+async def _check_password_reset_limit(
+    request: Request, *, action: str, subject_key: str,
+) -> None:
+    """Limita por IP e por e-mail/token na mesma janela do login, contando também os desconhecidos
+    (a contagem não depende de a conta existir, então não revela quais e-mails estão cadastrados)."""
+    limiter = getattr(request.app.state, "password_reset_limiter", None)
+    if limiter is None:
+        return
+    ip = request.client.host if request.client is not None else "unknown"
+    try:
+        for key, attempts in ((f"ip:{ip}", IP_ATTEMPTS), (subject_key, SUBJECT_ATTEMPTS)):
+            retry_after = await limiter.check(
+                key, namespace=f"auth:password:{action}",
+                attempts=attempts, window_seconds=RATE_LIMIT_WINDOW_SECONDS,
+            )
+            if retry_after:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "Muitas tentativas. Tente novamente mais tarde.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+    except AuthUnavailable:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Autenticação indisponível") from None
+
 
 @router.post(
     "/forgot",
@@ -78,14 +108,18 @@ Service = Annotated[PasswordResetService, Depends(get_password_reset_service)]
         "Responde `202` sempre que o e-mail tem formato válido, exista a conta ou não, "
         "para não revelar quais e-mails estão cadastrados. Havendo conta ativa, envia o link "
         "`<FRONTEND_URL>/redefinir-senha?token=...` (uso único, vale 60 minutos). "
-        "Um novo pedido invalida o link anterior; pedidos em menos de 60 s da solicitação "
-        "anterior não geram novo e-mail. O envio roda depois da resposta."
+        "Pedidos repetidos são limitados por IP e e-mail; links já emitidos continuam válidos "
+        "até expirar ou serem usados. O envio roda depois da resposta."
     ),
-    responses={503: {"model": ErrorResponse, "description": "Banco de dados indisponível."}},
+    responses={
+        429: {"model": ErrorResponse, "description": "Muitos pedidos deste IP ou para este e-mail."},
+        503: {"model": ErrorResponse, "description": "Banco de dados ou Redis indisponível."},
+    },
 )
 async def forgot_password(
-    body: ForgotPasswordRequest, service: Service, background: BackgroundTasks,
+    body: ForgotPasswordRequest, request: Request, service: Service, background: BackgroundTasks,
 ) -> ForgotPasswordResponse:
+    await _check_password_reset_limit(request, action="forgot", subject_key=f"email:{body.email}")
     deliveries = await service.prepare(body.email)
     if deliveries:
         background.add_task(service.deliver, deliveries)
@@ -99,10 +133,14 @@ async def forgot_password(
     responses={
         400: {"model": ErrorResponse, "description": "Token inválido, já usado ou expirado."},
         422: {"description": "Senha fora da política (mínimo de 8 caracteres)."},
-        503: {"model": ErrorResponse, "description": "Banco de dados indisponível."},
+        429: {"model": ErrorResponse, "description": "Muitas tentativas deste IP ou com este token."},
+        503: {"model": ErrorResponse, "description": "Banco de dados ou Redis indisponível."},
     },
 )
-async def reset_password(body: ResetPasswordRequest, service: Service) -> Response:
+async def reset_password(body: ResetPasswordRequest, request: Request, service: Service) -> Response:
+    await _check_password_reset_limit(
+        request, action="reset", subject_key=f"token:{hash_reset_token(body.token.strip())}",
+    )
     try:
         await service.reset(body.token, body.new_password.get_secret_value())
     except InvalidResetToken as exc:

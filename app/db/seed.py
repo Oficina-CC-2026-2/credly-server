@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
+from app.db.seed_guard import ensure_strong_seed_password
 from app.infrastructure.models import (
     Base,
     Expense,
@@ -28,6 +29,9 @@ from app.modules.policies.default_policy import (
     seed_default_categories,
     seed_default_policy,
 )
+
+SEED_TENANT_A_ID = UUID("bc715849-43e7-4ffd-9a02-f1d886be6567")
+SEED_TENANT_B_ID = UUID("74377a81-dd68-4f36-b2ef-09bbe9db260a")
 
 # 6 meses de histórico de viagens encerradas e aprovadas (S6-05)
 DEMO_MONTHS: tuple[tuple[int, int], ...] = (
@@ -444,14 +448,14 @@ async def seed_demo_data(session: AsyncSession) -> None:
 
     tenant_a = await upsert_tenant(
         session,
-        tenant_id=UUID("bc715849-43e7-4ffd-9a02-f1d886be6567"),
+        tenant_id=SEED_TENANT_A_ID,
         name="Empresa A",
         cnpj="11111111111111",
     )
 
     tenant_b = await upsert_tenant(
         session,
-        tenant_id=UUID("74377a81-dd68-4f36-b2ef-09bbe9db260a"),
+        tenant_id=SEED_TENANT_B_ID,
         name="Empresa B",
         cnpj="22222222222222",
     )
@@ -749,14 +753,8 @@ def _seed_sqlite_sync(sync_database_url: str) -> None:
 
 
 def _ensure_seed_password_allowed(settings) -> None:
-    """S6-07: recusa semear com senha fraca quando o ambiente é produção."""
-    password = settings.seed_password.get_secret_value()
-    if settings.environment == "production" and (
-        password == "123456" or len(password) < 12
-    ):
-        raise SystemExit(
-            "Configure CREDLY_SEED_PASSWORD com 12+ caracteres para semear em produção."
-        )
+    """S6-07: em produção só semeia com CREDLY_SEED_PASSWORD explícita e forte."""
+    ensure_strong_seed_password(settings)
 
 
 async def seed():

@@ -29,10 +29,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.application.notifications import ApprovalNotifier, ExpenseSnapshot
 from app.db.postgres.models import Expense, ExpenseCategory, Trip, TripStatus, User
+from app.db.seed import SEED_TENANT_A_ID, SEED_TENANT_B_ID
+from app.db.seed_demo import TENANTS as DEMO_TENANTS
+from app.db.seed_guard import assert_demo_seed_allowed
 from app.infrastructure.settings import get_settings
 from app.presentation.http.trips import _tenant_approvers, _trip_snapshot
 
 NAMESPACE = UUID("3b0d5c1a-7e42-4f6b-9a18-5d2c8e4f7a10")
+SEED_TENANT_IDS = (SEED_TENANT_A_ID, SEED_TENANT_B_ID, *(tenant.id for tenant in DEMO_TENANTS))
 DECIDIDAS_POR_TENANT = 3
 NAO_LIDAS_POR_TENANT = 2  # as decisões mais recentes ficam não lidas; as outras, lidas
 
@@ -69,7 +73,11 @@ async def build_notifications(session: AsyncSession) -> list[dict[str, Any]]:
     async def emit(docs_from: int, at: datetime, read: bool = False) -> None:
         result.extend(_stamp(collector.docs[docs_from:], at, read))
 
-    tenant_ids = (await session.scalars(select(Trip.tenant_id).distinct())).all()
+    # Só os tenants dos seeds: rodar contra um banco com empresas reais não pode gerar
+    # notificações sintéticas para os administradores e donos delas.
+    tenant_ids = (await session.scalars(
+        select(Trip.tenant_id).where(Trip.tenant_id.in_(SEED_TENANT_IDS)).distinct()
+    )).all()
     for tenant_id in sorted(tenant_ids, key=str):
         approvers = await _tenant_approvers(session, tenant_id)
         pending = (await session.scalars(
@@ -141,6 +149,7 @@ async def save_notifications(collection: Any, docs: list[dict[str, Any]]) -> Non
 
 async def seed() -> int:
     settings = get_settings()
+    assert_demo_seed_allowed(settings)
     engine = create_async_engine(settings.async_database_url, hide_parameters=True)
     try:
         async with AsyncSession(engine) as session:

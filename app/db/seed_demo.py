@@ -500,8 +500,12 @@ async def _main(argv: list[str] | None = None) -> None:
         print(_resumo(dados))
         return
 
+    from app.db.seed_guard import assert_demo_seed_allowed
     from app.infrastructure.settings import get_settings
 
+    # Produção recusa o seed de demonstração; a homologação (CREDLY_ALLOW_DEMO_SEED=1) só
+    # semeia com CREDLY_SEED_DEMO_PASSWORD forte, nunca com a senha padrão pública.
+    assert_demo_seed_allowed(password=os.getenv("CREDLY_SEED_DEMO_PASSWORD", ""))
     engine = create_async_engine(get_settings().async_database_url, hide_parameters=True)
     try:
         dados = await aplicar(engine, referencia=referencia, resetar=a.reset)
@@ -510,7 +514,7 @@ async def _main(argv: list[str] | None = None) -> None:
 
     print("Seed de demonstração aplicado (pode rodar de novo, não duplica).")
     print(_resumo(dados))
-    print(f"\nLogins (senha de todos: {SENHA_PADRAO!r} ou CREDLY_SEED_DEMO_PASSWORD):")
+    print("\nLogins (senha de todos: a de CREDLY_SEED_DEMO_PASSWORD; sem ela, a de demonstração do README):")
     for t in TENANTS:
         print(f"   admin@{t.dominio}   financeiro1@{t.dominio}   colaborador@{t.dominio}")
 

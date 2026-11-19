@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -7,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.infrastructure.settings import Settings, get_settings
+from app.infrastructure.settings import Settings, get_settings, is_public_jwt_secret
 from app.application.auth import Login
 from app.application.tokens import AuthenticateToken
 from app.application.session import GetMe, Logout, RefreshSession
@@ -45,6 +46,19 @@ class _DevSqliteRateLimiter(LoginRateLimiter):
             return 0
         try:
             return await super().transition(ip, event)
+        except Exception:
+            self._redis_offline = True
+            return 0
+
+    async def check(
+        self, key: str, *, namespace: str, attempts: int, window_seconds: int,
+    ) -> int:
+        if self._redis_offline:
+            return 0
+        try:
+            return await super().check(
+                key, namespace=namespace, attempts=attempts, window_seconds=window_seconds,
+            )
         except Exception:
             self._redis_offline = True
             return 0
@@ -167,6 +181,12 @@ Todas as operações pertencem estritamente à empresa do usuário logado via **
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the HTTP application and connect its concrete dependencies."""
     app_settings = settings or get_settings()
+    if app_settings.jwt_secret is not None and is_public_jwt_secret(
+        app_settings.jwt_secret.get_secret_value()
+    ):  # Settings já recusa isso fora de development; aqui só avisa no ambiente local
+        logging.getLogger("credly.security").warning(
+            "JWT_SECRET_KEY de exemplo em uso (só development): gere um segredo próprio."
+        )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -181,6 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.login_limiter = (
             _DevSqliteRateLimiter(redis) if is_dev_sqlite else LoginRateLimiter(redis)
         )
+        application.state.password_reset_limiter = application.state.login_limiter
         if app_settings.database_url:
             engine = create_async_engine(app_settings.database_url.get_secret_value(),
                                          hide_parameters=True, pool_pre_ping=True)
@@ -258,6 +279,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = app_settings
     application.state.sessions = None
     application.state.login_use_case = None
+    application.state.password_reset_limiter = None
     application.state.refresh_use_case = None
     application.state.logout_use_case = None
     application.state.get_me_use_case = None
