@@ -100,6 +100,7 @@ class MonthlySpendingItem(BaseModel):
     month: str
     total_amount: Decimal
     by_category: list[MonthlyCategoryAmountItem] = Field(default_factory=list)
+    expense_count: int = 0
 
 
 class PendingApprovalTripItem(BaseModel):
@@ -291,8 +292,11 @@ async def read_manager_dashboard(
         months=months,
         horizon_months=horizon_months,
     )
+    return _unified_dashboard(data, now)
 
-    # Popula também os campos do formato S6-06 a partir dos dados agregados
+
+def _unified_dashboard(data: dict, now: datetime) -> ManagerDashboardResponse:
+    """Popula também os campos do formato S6-06 a partir dos dados preditivos agregados."""
     by_category_totals = [
         DashboardCategoryTotal(
             category_id=cat["category_id"],
@@ -306,7 +310,7 @@ async def read_manager_dashboard(
         DashboardMonthTotal(
             month=m["month"],
             amount=m["total_amount"],
-            expense_count=sum(1 for _ in m.get("by_category", [])),
+            expense_count=m.get("expense_count", 0),
         )
         for m in data.get("spending_by_month", [])
     ]
@@ -400,4 +404,4 @@ async def recalculate_category_forecasts(
         months=req.window_months,
         horizon_months=req.horizon_months,
     )
-    return ManagerDashboardResponse(**data)
+    return _unified_dashboard(data, datetime.now(timezone.utc))

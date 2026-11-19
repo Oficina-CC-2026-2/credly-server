@@ -25,14 +25,11 @@ Escolha uma das opções:
 # 1. Iniciar banco de dados, Redis, MongoDB e MinIO
 docker compose up -d db redis mongo minio minio-init
 
-# 2. Executar as migrações do banco de dados (Alembic)
-docker compose run --rm api uv run --no-sync alembic upgrade head
+# 2. Iniciar a API (o serviço one-shot `migrate` aplica o Alembic antes de api, worker e beat)
+docker compose up -d api worker beat
 
-# 3. Carregar os dados de demonstração (2 empresas fictícias com 6 meses de viagens e despesas)
-docker compose run --rm api uv run --no-sync python -m app.db.seed_demo
-
-# 4. Iniciar a API FastAPI
-docker compose up -d api
+# 3. Carregar os dados de demonstração (super admin + 2 empresas fictícias com 6 meses de viagens e despesas)
+docker compose run --rm seed
 ```
 
 #### Opção B: Via `uv` / Python Local (Ambiente WSL ou Linux)
@@ -60,7 +57,7 @@ uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 🔑 Contas Pré-configuradas para Teste (Seed de Demonstração)
 
-Todas as contas usam a senha padrão: **`SenhaDemo123!`**.
+Todas as contas usam a senha **`123456`** (ou o valor de `CREDLY_SEED_PASSWORD`, quando definido). O serviço `seed` do Compose aplica esse valor a todos os usuários, inclusive os do seed de demonstração. Rodando `seed_demo` fora do Compose sem `CREDLY_SEED_DEMO_PASSWORD`, a senha das contas Aurora e Boreal é `Credly@Demo2026`.
 
 | Papel | E-mail | Empresa | Permissões |
 | :--- | :--- | :--- | :--- |

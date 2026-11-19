@@ -22,7 +22,7 @@ dependencies = [
     "pytesseract>=0.3.13,<0.4.0",
     "python-dotenv==1.0.1",
     "python-multipart>=0.0.9",
-    "redis==5.2.1",
+    "redis==6.1.0",
     "sqlalchemy==2.0.35",
     "uvicorn[standard]==0.30.6",
 ]

@@ -9,7 +9,7 @@ Este guia foi elaborado para que **clientes, colaboradores, gestores e administr
 O sistema possui duas empresas fictícias configuradas com 6 meses de histórico de viagens, despesas e políticas reais: **Aurora Alimentos** e **Boreal Tecnologia**.
 
 Todas as contas abaixo utilizam a senha padrão de demonstração:
-> **Senha padrão:** `SenhaDemo123!` (ou a configurada em `CREDLY_SEED_PASSWORD`).
+> **Senha padrão:** `123456` (ou a configurada em `CREDLY_SEED_PASSWORD`).
 
 | Papel | E-mail | Onde Acessar | O que pode fazer |
 | :--- | :--- | :--- | :--- |

@@ -110,7 +110,8 @@ def test_minio_cors_is_limited_to_local_expo_web_origins() -> None:
     expected = (
         "MINIO_API_CORS_ALLOW_ORIGIN: "
         "${MINIO_API_CORS_ALLOW_ORIGIN:-"
-        "http://localhost:8081,http://127.0.0.1:8081}"
+        "http://localhost:8081,http://127.0.0.1:8081,"
+        "http://localhost:5173,http://127.0.0.1:5173}"
     )
     assert expected in compose
     assert "MINIO_API_CORS_ALLOW_ORIGIN: '*'" not in compose
