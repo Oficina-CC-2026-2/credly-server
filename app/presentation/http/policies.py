@@ -14,10 +14,11 @@ from app.db.mongo.collections import (
 from app.db.policy_repository import PolicyRepository
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
-from app.modules.policies.engine import ExpenseInput
+from app.modules.policies.engine import RULE_VIOLATED, RULE_WARNING, ExpenseInput
 from app.modules.policies.service import PolicyVersionService
 from app.presentation.http.dependencies import get_current_user
 from app.presentation.http.policy_schemas import (
+    AppliedRuleResponse,
     PolicyCreate,
     PolicyResponse,
     PolicyUpdate,
@@ -130,13 +131,21 @@ async def simulate_policy(
         expense_date=body.expense_date,
         has_receipt=body.has_receipt,
     )
-    result = await service.simulate(policy_id, tenant_id, expense)
-    reasons = list(result.reasons)
+    result, applied = await service.simulate_detailed(policy_id, tenant_id, expense)
     return SimulationResponse(
         status=result.status.value,
-        reasons=reasons,
-        warnings=reasons if result.status.value == "alerta" else [],
-        violations=reasons if result.status.value == "violacao" else [],
+        reasons=list(result.reasons),
+        warnings=[a.reason for a in applied if a.outcome == RULE_WARNING],
+        violations=[a.reason for a in applied if a.outcome == RULE_VIOLATED],
+        applied_rules=[
+            AppliedRuleResponse(
+                id=str(a.rule.id) if a.rule.id is not None
+                else f"{a.rule.tipo.value}:{a.rule.category_id}",
+                label=a.label,
+                outcome=a.outcome,
+            )
+            for a in applied
+        ],
     )
 
 

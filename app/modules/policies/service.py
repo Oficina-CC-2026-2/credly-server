@@ -9,6 +9,7 @@ from app.modules.policies.engine import (
     RuleInput,
     RuleType,
     evaluate,
+    evaluate_with_rules,
 )
 
 
@@ -19,6 +20,7 @@ def policy_input_from(persisted: Any) -> PolicyInput:
             category_id=rule.category_id,
             tipo=RuleType(rule.tipo.value),
             valor=rule.valor,
+            id=getattr(rule, "id", None),
         )
         for rule in persisted.rules
     ))
@@ -259,3 +261,14 @@ class PolicyVersionService:
         """S3-15: avalia uma despesa hipotética sem gravar nem auditar nada."""
         persisted = await self.repository.get_policy(policy_id, tenant_id)
         return evaluate(expense, trip_expenses, policy_input_from(persisted))
+
+    async def simulate_detailed(
+        self,
+        policy_id: UUID,
+        tenant_id: UUID,
+        expense: ExpenseInput,
+        trip_expenses: tuple[ExpenseInput, ...] | list[ExpenseInput] = (),
+    ):
+        """Como ``simulate``, mais o desfecho de cada regra aplicada (resultado, regras)."""
+        persisted = await self.repository.get_policy(policy_id, tenant_id)
+        return evaluate_with_rules(expense, trip_expenses, policy_input_from(persisted))

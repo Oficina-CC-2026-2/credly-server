@@ -237,3 +237,107 @@ def test_invalid_payload_is_rejected():
     ):
         response = simulate(repository, audit, policy.id, payload)
         assert response.status_code == 422, payload
+
+
+# --- applied_rules: o simulador explica cada regra da categoria -----------------------
+
+
+def policy_with_rule_ids(repository):
+    policy = standard_policy(repository)
+    for rule in policy.rules:
+        rule.id = uuid4()
+    return policy
+
+
+def rule_id(policy, category, tipo):
+    return str(next(r.id for r in policy.rules if r.category_id == category and r.tipo == tipo))
+
+
+def test_applied_rules_list_every_rule_of_the_category_with_its_outcome():
+    repository, audit = ReadOnlyPolicyRepository(), FakeAuditCollection()
+    policy = policy_with_rule_ids(repository)
+
+    alert = simulate(repository, audit, policy.id, body(amount="120.00")).json()
+    assert alert["applied_rules"] == [
+        {
+            "id": rule_id(policy, FOOD, PolicyRuleType.limite_por_despesa),
+            "label": "Alimentação: limite por despesa de R$ 80,00",
+            "outcome": "Alerta",
+        },
+        {
+            "id": rule_id(policy, FOOD, PolicyRuleType.comprovante_obrigatorio),
+            "label": "Alimentação: comprovante obrigatório acima de R$ 50,00",
+            "outcome": "Aprovada",  # acima de R$ 50, mas a nota foi informada
+        },
+    ]  # a regra da categoria Bebida alcoólica não entra
+
+    compliant = simulate(repository, audit, policy.id, body(amount="40.00", receipt=False)).json()
+    assert compliant["status"] == EvaluationStatus.conforme
+    assert [r["outcome"] for r in compliant["applied_rules"]] == ["Aprovada", "Aprovada"]
+    assert compliant["warnings"] == [] and compliant["violations"] == []
+
+
+def test_warnings_and_violations_are_split_by_rule_not_copied_from_reasons():
+    repository, audit = ReadOnlyPolicyRepository(), FakeAuditCollection()
+    policy = policy_with_rule_ids(repository)
+
+    mixed = simulate(repository, audit, policy.id, body(amount="120.00", receipt=False)).json()
+    assert mixed["status"] == EvaluationStatus.violacao
+    assert mixed["reasons"] == [
+        "Alimentação: R$ 120,00 acima do limite de R$ 80,00",
+        "Alimentação: comprovante obrigatório acima de R$ 50,00",
+    ]
+    assert mixed["warnings"] == ["Alimentação: R$ 120,00 acima do limite de R$ 80,00"]
+    assert mixed["violations"] == ["Alimentação: comprovante obrigatório acima de R$ 50,00"]
+    assert [r["outcome"] for r in mixed["applied_rules"]] == ["Alerta", "Violada"]
+
+
+def test_non_reimbursable_category_reports_the_violated_rule():
+    repository, audit = ReadOnlyPolicyRepository(), FakeAuditCollection()
+    policy = policy_with_rule_ids(repository)
+
+    blocked = simulate(repository, audit, policy.id, body(ALCOHOL, "10.00")).json()
+    assert blocked["status"] == EvaluationStatus.violacao
+    assert blocked["applied_rules"] == [{
+        "id": rule_id(policy, ALCOHOL, PolicyRuleType.categoria_nao_reembolsavel),
+        "label": "Categoria: categoria não reembolsável",
+        "outcome": "Violada",
+    }]
+
+
+def test_category_without_rules_has_no_applied_rules():
+    repository, audit = ReadOnlyPolicyRepository(), FakeAuditCollection()
+    policy = policy_with_rule_ids(repository)
+    other = uuid4()
+
+    result = simulate(repository, audit, policy.id, body(other, "999.00")).json()
+    assert result["status"] == EvaluationStatus.conforme
+    assert result["applied_rules"] == [] and result["reasons"] == []
+
+
+def test_applied_rules_have_a_stable_id_even_when_the_rule_has_none():
+    repository, audit = ReadOnlyPolicyRepository(), FakeAuditCollection()
+    policy = standard_policy(repository)  # regras sem id, como nos fakes antigos
+
+    result = simulate(repository, audit, policy.id, body(amount="120.00")).json()
+    assert [r["id"] for r in result["applied_rules"]] == [
+        f"limite_por_despesa:{FOOD}", f"comprovante_obrigatorio:{FOOD}",
+    ]
+
+
+def test_evaluate_with_rules_keeps_the_same_result_as_evaluate():
+    from app.modules.policies.engine import PolicyInput, RuleInput, RuleType, evaluate, evaluate_with_rules
+
+    policy = PolicyInput((
+        RuleInput(FOOD, RuleType.limite_por_despesa, Decimal("80.00")),
+        RuleInput(FOOD, RuleType.limite_por_dia, Decimal("100.00")),
+        RuleInput(FOOD, RuleType.teto_por_viagem, Decimal("150.00")),
+        RuleInput(FOOD, RuleType.comprovante_obrigatorio, Decimal("50.00")),
+    ))
+    earlier = ExpenseInput(FOOD, "Alimentação", Decimal("70.00"), TODAY, True)
+    for amount, receipt in (("30.00", True), ("90.00", True), ("90.00", False), ("200.00", True)):
+        expense = ExpenseInput(FOOD, "Alimentação", Decimal(amount), TODAY, receipt)
+        result, applied = evaluate_with_rules(expense, [earlier], policy)
+        assert result == evaluate(expense, [earlier], policy)
+        assert [a.reason for a in applied if a.reason] == list(result.reasons)
+        assert len(applied) == 4
