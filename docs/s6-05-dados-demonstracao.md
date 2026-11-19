@@ -43,8 +43,9 @@ Rode depois do `alembic upgrade head`, com o mesmo usuário dono do banco que o 
 | | Aurora Engenharia (DEMO) | Boreal Consultoria (DEMO) |
 |---|---|---|
 | Usuários | 1 admin, 2 financeiros, 8 colaboradores | 1 admin, 1 financeiro, 6 colaboradores |
-| Viagens encerradas | 60 | 42 |
-| Despesas (cada uma com nota) | 554 | 405 |
+| Viagens enviadas (aguardando, aprovadas ou rejeitadas) | 60 | 42 |
+| Viagens abertas | 2 | 2 |
+| Despesas (cada uma com nota) | 560 | 411 |
 | Política | Política Padrão do projeto (S3-14) | idem |
 
 - São os 6 meses anteriores ao mês da execução. Rodando em novembro, vai de maio a outubro. Os gastos sobem ao longo dos meses, o que dá algo para a previsão da S6-13 mostrar.
@@ -58,12 +59,26 @@ Rode depois do `alembic upgrade head`, com o mesmo usuário dono do banco que o 
 ## Critérios de aceite
 
 - [x] **2 tenants com usuários, política e 6 meses de viagens encerradas**
-- [ ] **...e aprovadas**: depende da S5-07/S5-08 (ver pendências)
+- [x] **...e aprovadas**: as viagens usam o fluxo real de aprovação (ver "Aprovação" abaixo)
 - [x] **Roda com um comando e pode ser repetido sem duplicar.** Os IDs são uuid5 fixos e a semente é fixa. Testado no Postgres 16: rodar 2×, rodar em outro mês e rodar o `--reset` dão as mesmas contagens.
 - [x] **Nenhum dado pessoal real.** Os nomes são combinações aleatórias, os e-mails usam `example.com` (domínio reservado) e o CPF/CNPJ é gerado com DV válido, mas sem titular.
 
+## Aprovação (S5-07/S5-08/S5-14)
+
+Os seeds (`app.db.seed` para Empresa A/B e `app.db.seed_demo` para Aurora/Boreal) gravam as viagens no modelo real do fluxo, nunca no formato legado `encerrada` + `approval_status`:
+
+| `Trip.status` | Como fica | Despesas |
+|---|---|---|
+| `aguardando_aprovacao` | `submitted_at` preenchido, sem decisão. Aparece na fila `GET /approvals/trips` e no dashboard. Aurora/Boreal: as 4 enviadas mais recentemente; Empresa A: 2; Empresa B: 1 | `registrada` |
+| `aprovada` | `submitted_at`, `decided_at` e `decided_by_user_id` (admin do tenant) | todas `aprovada` |
+| `rejeitada` | igual à aprovada, mais `rejection_reason`. Aurora/Boreal: cerca de 1 em cada 10 das decididas (escolhida pelo id); Empresa A/B: 1 cada | a maior despesa `rejeitada`, as outras `aprovada` |
+| `aberta` | sem `end_date` nem envio. Aurora/Boreal: 2 por tenant; Empresa A/B: 1 por tenant | `registrada` |
+
+As colunas legadas `approval_status`, `closed_at` e `approved_at` continuam existindo e o fluxo ainda as grava como espelho (`close_trip` e a decisão); os seeds gravam o mesmo espelho, mas nada mais as lê. A fonte da verdade é `Trip.status` com `submitted_at`/`decided_at`. Bancos que já tinham viagens no formato legado são convertidos pela migration `s1d06fa3b7e5`.
+
+Notificações in-app (opcional, `python -m app.db.seed_notifications`): grava na coleção Mongo `notifications` os avisos que o fluxo teria gerado (viagem enviada para o admin, aprovada/rejeitada e despesa rejeitada para o colaborador). O serviço `seed` do Compose já chama esse passo; se o Mongo estiver fora do ar ele só avisa.
+
 ## Pendências e combinados com o time
 
-1. **Aprovação (S5-07/S5-08 + S6-06).** Quando `Trip` tiver `submitted_at`/`decided_at` (migration da S6-06, sobre a S5-08), o seed preenche sozinho: as 4 viagens enviadas mais recentemente de cada tenant ficam `aguardando_aprovacao`, cerca de 1 em cada 10 das demais fica `rejeitada` (escolhida pelo id, sem mudar o restante dos dados) e o resto `aprovada`. O envio é o instante de encerramento já gerado e a decisão, o instante de aprovação. Sem esses campos, as viagens continuam `encerrada`.
-2. **Imagens das notas (Renato, S5-10, e Artur, S6-07).** O `object_key` aponta para arquivos que não existem no MinIO/S3, então a URL pré-assinada vai dar 404 na tela de Detalhe. Se a demo precisar mostrar a imagem, dá para subir uma imagem genérica de nota para cada chave.
-3. **Mongo/OCR (Pignata, S5-03).** Quando o JSON do OCR passar a ser salvo no Mongo, dá para preencher o `mongo_ref_id` com um documento fictício.
+1. **Imagens das notas (Renato, S5-10, e Artur, S6-07).** O `object_key` aponta para arquivos que não existem no MinIO/S3, então a URL pré-assinada vai dar 404 na tela de Detalhe. Se a demo precisar mostrar a imagem, dá para subir uma imagem genérica de nota para cada chave.
+2. **Mongo/OCR (Pignata, S5-03).** Quando o JSON do OCR passar a ser salvo no Mongo, dá para preencher o `mongo_ref_id` com um documento fictício.
