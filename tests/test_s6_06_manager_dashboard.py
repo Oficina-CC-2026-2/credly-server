@@ -187,7 +187,14 @@ async def test_dashboard_is_scoped_to_the_token_tenant():
     own = (await client.get(PERIOD)).json()
     forged = await client.get(f"{PERIOD}&tenant_id={TENANT_B}")
     assert forged.status_code == 200
-    assert forged.json() == own
+
+    def _stable(payload: dict) -> dict:
+        # waiting_seconds depende de "agora" e muda entre duas chamadas seguidas.
+        for trip in payload["pending_approval"]["oldest"]:
+            trip.pop("waiting_seconds", None)
+        return payload
+
+    assert _stable(forged.json()) == _stable(own)
 
     current["user"] = AuthenticatedUser(id=uuid4(), tenant_id=TENANT_B, role="admin")
     other = (await client.get(PERIOD)).json()
@@ -325,8 +332,13 @@ async def test_recalculate_excludes_rejected_trip_from_forecast():
     )
 
     assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["period"] is not None
+    assert body["pending_approval"] is not None
+    assert body["approval_time"] is not None
+    assert len(body["by_month"]) == len(body["spending_by_month"]) == 1
     food = next(
-        item for item in response.json()["forecast_by_category"]
+        item for item in body["forecast_by_category"]
         if item["category_name"] == "Alimentação"
     )
     # Aprovada = R$ 100; rejeitada = R$ 999. The latter must not enter the WMA.
