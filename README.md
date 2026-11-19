@@ -15,22 +15,24 @@ No terminal (Linux, WSL ou PowerShell):
 ```bash
 cp .env.example .env
 ```
-*(O arquivo `.env.example` já vem pré-configurado com chaves e credenciais seguras para desenvolvimento local).*
+*(O `.env.example` traz credenciais só para desenvolvimento local. O `JWT_SECRET_KEY` de exemplo (`change-me-...`) é público: a API só o aceita com `CREDLY_ENVIRONMENT=development` e registra um aviso ao subir; com `test` ou `production` ela se recusa a iniciar. Para um segredo próprio: `python -c 'import secrets; print(secrets.token_urlsafe(48))'`. O arquivo também define `CREDLY_SEED_PASSWORD=123456`, a senha de desenvolvimento do seed.)*
 
 ### 2. Subir os serviços e aplicar os dados iniciais
 Escolha uma das opções:
 
 #### Opção A: Via Docker Compose (Recomendado)
 ```bash
-# 1. Iniciar banco de dados, Redis, MongoDB e MinIO
-docker compose up -d db redis mongo minio minio-init
+# 1. Subir tudo: banco de dados, Redis, MongoDB, MinIO e a API (o serviço one-shot `migrate`
+#    aplica o Alembic antes de api, worker e beat)
+docker compose up -d --build
 
-# 2. Iniciar a API (o serviço one-shot `migrate` aplica o Alembic antes de api, worker e beat)
-docker compose up -d api worker beat
-
-# 3. Carregar os dados de demonstração (super admin + 2 empresas fictícias com 6 meses de viagens e despesas)
-docker compose run --rm seed
+# 2. Carregar os dados de demonstração (super admin + 2 empresas de teste + 2 empresas fictícias
+#    com 6 meses de viagens e despesas). Idempotente.
+#    Exige CREDLY_SEED_PASSWORD no .env (o .env.example traz 123456, só para desenvolvimento).
+docker compose --profile seed run --rm seed
 ```
+
+As portas ficam publicadas somente em `127.0.0.1`: API `8000`, MinIO S3 `9000` (`MINIO_HOST_IP`), Console do MinIO `9001`, PostgreSQL `5433`, Redis `6379` e MongoDB `27017`. Para abrir a API (`API_HOST_IP`) ou o MinIO (`MINIO_HOST_IP`) a um celular físico, troque o valor por `0.0.0.0` no `.env`, apenas em rede confiável (veja "Upload privado de notas").
 
 #### Opção B: Via `uv` / Python Local (Ambiente WSL ou Linux)
 ```bash
@@ -57,15 +59,15 @@ uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 ## 🔑 Contas Pré-configuradas para Teste (Seed de Demonstração)
 
-Todas as contas usam a senha **`123456`** (ou o valor de `CREDLY_SEED_PASSWORD`, quando definido). O serviço `seed` do Compose exige `CREDLY_SEED_PASSWORD` (o `.env.example` traz `123456` para desenvolvimento) e aplica esse valor a todos os usuários, inclusive os do seed de demonstração. Rodando `seed_demo` fora do Compose sem `CREDLY_SEED_DEMO_PASSWORD`, a senha das contas Aurora e Boreal é `Credly@Demo2026`.
+Com o Compose, todas as contas usam o valor de `CREDLY_SEED_PASSWORD` do `.env`, que no `.env.example` é **`123456`** (senha de desenvolvimento). O serviço `seed` exige a variável (falha se ela estiver vazia) e aplica esse valor a todos os usuários, inclusive os do seed de demonstração. Rodando `app.db.seed` fora do Compose, o padrão de desenvolvimento também é `123456`; rodando `seed_demo` sem `CREDLY_SEED_DEMO_PASSWORD`, a senha das contas Aurora e Boreal é `Credly@Demo2026`.
 
 Com `CREDLY_ENVIRONMENT=production` (inclui a homologação), `app.db.seed` só roda com `CREDLY_SEED_PASSWORD` explícita, de 12+ caracteres e fora das senhas públicas acima; `app.db.seed_demo` e `app.db.seed_notifications` recusam rodar, salvo `CREDLY_ALLOW_DEMO_SEED=1` (com `CREDLY_SEED_DEMO_PASSWORD` forte).
 
 | Papel | E-mail | Empresa | Permissões |
 | :--- | :--- | :--- | :--- |
 | **Colaborador** | `colaborador@aurora.example.com` | Aurora Alimentos | Abre viagens, anexa notas e envia para aprovação |
-| **Gestor / Admin** | `admin@aurora.example.com` | Aurora Alimentos | Aprova/rejeita no Kanban, vê dashboard e previsão WMA |
-| **Financeiro** | `financeiro1@aurora.example.com` | Aurora Alimentos | Consulta métricas financeiras e faz segunda aprovação |
+| **Gestor / Admin** | `admin@aurora.example.com` | Aurora Alimentos | Aprova/rejeita no Kanban, vê dashboard e previsão WMA e recalcula a previsão |
+| **Financeiro** | `financeiro1@aurora.example.com` | Aurora Alimentos | Somente leitura: consulta as viagens de toda a empresa e o dashboard. Não aprova, não rejeita e não recalcula a previsão; o produto não tem módulo de pagamentos |
 | **Admin Outro Tenant**| `admin@boreal.example.com` | Boreal Tecnologia | Teste de isolamento multi-tenant (RLS) |
 | **Super Admin** | `admin@credly.com` | Plataforma Global | Painel global de saúde e gerenciamento de tenants |
 
