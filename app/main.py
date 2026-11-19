@@ -47,6 +47,19 @@ class _DevSqliteRateLimiter(LoginRateLimiter):
             self._redis_offline = True
             return 0
 
+    async def check(
+        self, key: str, *, namespace: str, attempts: int, window_seconds: int,
+    ) -> int:
+        if self._redis_offline:
+            return 0
+        try:
+            return await super().check(
+                key, namespace=namespace, attempts=attempts, window_seconds=window_seconds,
+            )
+        except Exception:
+            self._redis_offline = True
+            return 0
+
 
 class _DevSqliteTokenDenylist(RedisTokenDenylist):
     """Fallback em memória apenas para desenvolvimento local com SQLite sem Redis."""
@@ -179,6 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.login_limiter = (
             _DevSqliteRateLimiter(redis) if is_dev_sqlite else LoginRateLimiter(redis)
         )
+        application.state.password_reset_limiter = application.state.login_limiter
         if app_settings.database_url:
             engine = create_async_engine(app_settings.database_url.get_secret_value(),
                                          hide_parameters=True, pool_pre_ping=True)
@@ -254,6 +268,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = app_settings
     application.state.sessions = None
     application.state.login_use_case = None
+    application.state.password_reset_limiter = None
     application.state.refresh_use_case = None
     application.state.logout_use_case = None
     application.state.get_me_use_case = None

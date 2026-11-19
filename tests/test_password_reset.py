@@ -217,7 +217,7 @@ def test_reset_is_refused_when_the_account_was_deactivated_after_the_request():
     run(scenario())
 
 
-def test_new_request_invalidates_previous_link_and_rapid_repeats_send_nothing():
+def test_new_request_keeps_previous_link_valid_and_rapid_repeats_send_nothing():
     async def scenario():
         engine, sessions, client, sender, ids = await scenario_parts()
         # um link antigo, emitido há 5 minutos
@@ -236,15 +236,19 @@ def test_new_request_invalidates_previous_link_and_rapid_repeats_send_nothing():
         await client.post("/auth/password/forgot", json={"email": "ana@empresa.com"})
         assert len(sender.sent) == 2
 
-        stale = await client.post("/auth/password/reset",
-                                  json={"token": old_raw, "new_password": NEW_PASSWORD})
-        assert stale.status_code == 400
         hashes_a = {t.token_hash for t in await _tokens(sessions, TENANT_A)}
         fresh_a = next(token_from(m) for m in sender.sent
                        if hash_reset_token(token_from(m)) in hashes_a)
+        # Um novo pedido não revoga o link anterior: quem repete o e-mail da vítima não consegue
+        # invalidar o link que ela está prestes a usar.
         ok = await client.post("/auth/password/reset",
-                               json={"token": fresh_a, "new_password": NEW_PASSWORD})
+                               json={"token": old_raw, "new_password": NEW_PASSWORD})
         assert ok.status_code == 204
+        # Usar um link queima os demais pendentes da conta.
+        burned = await client.post("/auth/password/reset",
+                                   json={"token": fresh_a, "new_password": "outra-senha-forte"})
+        assert burned.status_code == 400
+        assert await password_matches(sessions, ids["ana"], NEW_PASSWORD)
         await client.aclose()
         await engine.dispose()
 
