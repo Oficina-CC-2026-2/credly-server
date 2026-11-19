@@ -263,6 +263,7 @@ dependencies = [
     { name = "celery" },
     { name = "fastapi" },
     { name = "filetype" },
+    { name = "httpx" },
     { name = "motor" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
@@ -282,7 +283,6 @@ dependencies = [
 dev = [
     { name = "aiosqlite" },
     { name = "fakeredis", extra = ["lua"] },
-    { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-cov" },
 ]
@@ -295,6 +295,7 @@ requires-dist = [
     { name = "celery", specifier = ">=5.4.0,<6.0.0" },
     { name = "fastapi", specifier = "==0.115.0" },
     { name = "filetype", specifier = ">=1.2.0" },
+    { name = "httpx", specifier = "==0.28.1" },
     { name = "motor", specifier = "==3.7.1" },
     { name = "numpy", specifier = ">=2.0.0,<3.0.0" },
     { name = "opencv-python-headless", specifier = ">=4.13.0.92,<6.0.0" },
@@ -314,7 +315,6 @@ requires-dist = [
 dev = [
     { name = "aiosqlite", specifier = "==0.21.0" },
     { name = "fakeredis", extras = ["lua"], specifier = "==2.28.1" },
-    { name = "httpx", specifier = "==0.28.1" },
     { name = "pytest", specifier = "==8.3.5" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
 ]
