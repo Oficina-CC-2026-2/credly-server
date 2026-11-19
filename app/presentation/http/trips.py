@@ -1,4 +1,5 @@
 """Endpoints do épico Viagens & Despesas (S4-02, S4-04, S4-05, S4-06, S4-07)."""
+import asyncio
 import logging
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -1540,15 +1541,27 @@ async def delete_expense(
     if expense.trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
 
+    receipt_key = None
     if expense.receipt is not None:
-        storage = getattr(request.app.state, "receipt_storage", None)
-        if storage is not None:
-            try:
-                storage.delete_receipt(expense.receipt.object_key)
-            except Exception:
-                pass
+        receipt_key = expense.receipt.object_key
         await db.delete(expense.receipt)
 
     await db.delete(expense)
     await db.commit()
+
+    # O objeto só sai do armazenamento depois do commit: se o banco falhar, a despesa
+    # continua com a nota. Falha ao apagar não desfaz a exclusão; fica no log (sem a
+    # chave, que é dado pessoal) para o objeto órfão ser removido depois.
+    if receipt_key is not None:
+        storage = getattr(request.app.state, "receipt_storage", None)
+        if storage is None:
+            logger.error("Despesa %s excluída, mas não há armazenamento para apagar a nota", expense_id)
+        else:
+            try:
+                await asyncio.to_thread(storage.delete_receipt, user.tenant_id, receipt_key)
+            except Exception as exc:
+                logger.error(
+                    "Despesa %s excluída, mas a nota não foi apagada do armazenamento (%s: %s)",
+                    expense_id, type(exc).__name__, exc,
+                )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

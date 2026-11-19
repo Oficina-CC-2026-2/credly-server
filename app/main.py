@@ -263,6 +263,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.get_me_use_case = None
     application.state.receipt_storage = S3ReceiptStorage(
         endpoint=app_settings.object_storage_endpoint,
+        internal_endpoint=app_settings.object_storage_internal_endpoint,
         access_key=app_settings.object_storage_access_key,
         secret_key=app_settings.object_storage_secret_key.get_secret_value(),
         bucket=app_settings.object_storage_bucket,
