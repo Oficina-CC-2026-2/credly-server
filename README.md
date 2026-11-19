@@ -849,7 +849,7 @@ A branch `Prototipo_Final` reúne e unifica todas as entregas das Sprints 4, 5 e
 
 ### No Windows (PowerShell)
 ```powershell
-cd C:\Users\Luk\Documents\Credly\credly-server
+cd C:\Users\credly-server
 
 # 1. (Opcional) Executar o seed de demonstração no banco SQLite
 $env:CREDLY_DATABASE_URL="sqlite+aiosqlite:///credly_dev.db"
@@ -861,7 +861,7 @@ $env:CREDLY_DATABASE_URL="sqlite+aiosqlite:///credly_dev.db"
 
 ### No Linux / WSL (Bash)
 ```bash
-cd /mnt/c/Users/Luk/Documents/Credly/credly-server
+cd /mnt/c/Users/credly-server
 
 # 1. Configurar variáveis e rodar seed
 export CREDLY_DATABASE_URL="sqlite+aiosqlite:///credly_dev.db"
