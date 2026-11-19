@@ -116,6 +116,10 @@ def get_approval_audit_collection_dep() -> ApprovalAuditCollection:
     return get_approval_audit_collection()
 
 
+# Papéis que leem as viagens de todo o tenant (GET /trips e GET /trips/{id}). `financeiro`
+# só lê: decidir (aprovar/rejeitar) continua exclusivo de `admin` (Approver).
+TRIP_READ_ALL_ROLES = ("admin", "financeiro", "super_admin")
+
 Approver = Annotated[AuthenticatedUser, Depends(require_approver)]
 Notifier = Annotated[ApprovalNotifier, Depends(get_approval_notifier)]
 ApprovalAudit = Annotated[
@@ -297,7 +301,7 @@ async def list_trips(
     page_size: int = Query(20, ge=1, le=100),
 ) -> TripListResponse:
     base_filter = [Trip.tenant_id == user.tenant_id]
-    if user.role not in ("admin", "super_admin"):
+    if user.role not in TRIP_READ_ALL_ROLES:
         base_filter.append(Trip.user_id == user.id)
 
     total = await db.scalar(select(func.count(Trip.id)).where(*base_filter)) or 0
@@ -332,7 +336,7 @@ async def get_trip(
     if trip is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
-    if user.role not in ("admin", "super_admin") and trip.user_id != user.id:
+    if user.role not in TRIP_READ_ALL_ROLES and trip.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
     expenses = (

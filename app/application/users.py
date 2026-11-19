@@ -61,8 +61,10 @@ def is_anonymized(user) -> bool:
     return str(user.email).endswith(f"@{ANONYMIZED_EMAIL_DOMAIN}")
 
 
-MANAGED_ROLES = frozenset({"admin", "user"})
-PERSISTED_ROLE = {"admin": "admin", "user": "colaborador"}
+MANAGED_ROLES = frozenset({"admin", "financeiro", "user"})
+PERSISTED_ROLE = {"admin": "admin", "financeiro": "financeiro", "user": "colaborador"}
+# Nome alternativo aceito na planilha CSV; a API responde sempre com "user".
+CSV_ROLE_ALIASES = {"colaborador": "user"}
 # Papel persistido -> papel da API de gestão de usuários e convites (colaborador aparece como "user").
 PUBLIC_ROLE = {"admin": "admin", "financeiro": "financeiro", "colaborador": "user"}
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -254,6 +256,7 @@ class UserManagementService:
 
             # Validação da role
             normalized_role = raw_role.lower() if raw_role else "user"
+            normalized_role = CSV_ROLE_ALIASES.get(normalized_role, normalized_role)
             if normalized_role not in MANAGED_ROLES:
                 reasons.append(
                     f"Role '{raw_role}' inválida. Roles permitidas: {', '.join(sorted(MANAGED_ROLES))}"

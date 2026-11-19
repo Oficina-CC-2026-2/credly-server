@@ -68,7 +68,7 @@ class TripResponse(BaseModel):
 
 
 class TripListResponse(BaseModel):
-    """Listagem paginada: colaborador vê as próprias; Admin vê as do tenant."""
+    """Listagem paginada: colaborador vê as próprias; Admin e Financeiro veem as do tenant."""
 
     model_config = ConfigDict(json_schema_extra={"examples": [{
         "items": [TripResponse.model_config["json_schema_extra"]["examples"][0]],
@@ -434,13 +434,15 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     "list_trips": {
         "summary": "Listar viagens",
         "description": "Paginação por `page` (≥ 1) e `page_size` (1–100, padrão 20). "
-        "Colaborador vê só as próprias viagens; Admin vê as do tenant.",
+        "Colaborador vê só as próprias viagens; Admin e Financeiro veem as do tenant "
+        "(o Financeiro só lê, não decide).",
         "response_model": TripListResponse,
         "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 422: VALIDATION},
     },
     "get_trip": {
         "summary": "Consultar viagem",
-        "description": "Traz as despesas e o total parcial por categoria.",
+        "description": "Traz as despesas e o total parcial por categoria. Colaborador lê só as "
+        "próprias; Admin e Financeiro leem qualquer viagem do tenant.",
         "response_model": TripDetailResponse,
         "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 404: TRIP_NOT_FOUND},
     },

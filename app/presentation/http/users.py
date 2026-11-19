@@ -13,6 +13,7 @@ from app.application.users import (
     InvalidCSVHeader,
     InvalidManagedRole,
     ManagedUserNotFound,
+    PUBLIC_ROLE,
     UserAlreadyAnonymized,
     UserAlreadyExists,
     UserManagementService,
@@ -29,7 +30,7 @@ Email = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True,
                                          min_length=3, max_length=320,
                                          pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-ManagedRole = Literal["admin", "user"]
+ManagedRole = Literal["admin", "financeiro", "user"]
 
 
 class UserInviteRequest(BaseModel):
@@ -72,7 +73,7 @@ class UserResponse(BaseModel):
     @classmethod
     def public_role(cls, value):
         raw = value.value if hasattr(value, "value") else str(value)
-        return "admin" if raw == "admin" else "user"
+        return PUBLIC_ROLE.get(raw, "user")
 
 
 class UserAnonymizeRequest(BaseModel):
