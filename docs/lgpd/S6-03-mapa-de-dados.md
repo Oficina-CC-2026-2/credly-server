@@ -51,7 +51,7 @@
 
 ## A confirmar
 - [ ] Mariana (S6-04): ativar o filtro LGPD e definir os campos do JSON do OCR que levam máscara.
-- [ ] Renato (S6-15): o que a anonimização apaga ou mascara.
+- [x] Renato (S6-15): o que a anonimização apaga ou mascara. `POST /users/{id}/anonymize` (só admin, só usuário já desativado) troca nome e e-mail por valores fixos (`Titular anonimizado`, `titular-<id>@anonimizado.invalid`), apaga CPF, telefone, chave PIX, departamento e gestor (linhas 1 e 3 a 6), troca a senha por uma aleatória e anonimiza os convites do titular (linha 7). Viagens, despesas, notas e JSON do OCR (linhas 8 a 11) ficam, desvinculados do titular. A ação vai para a collection `privacy_audit`, sem o dado apagado.
 - [ ] Mariana (S5-02): provedor do LLM e política de retenção dele.
 - [ ] Samuel (S5-12): notificador de e-mail real para convites.
 - [ ] Cliente: prazos de retenção (sugestão de 5 anos para documentos fiscais).

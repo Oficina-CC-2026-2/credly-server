@@ -13,10 +13,13 @@ from app.application.users import (
     InvalidCSVHeader,
     InvalidManagedRole,
     ManagedUserNotFound,
+    UserAlreadyAnonymized,
     UserAlreadyExists,
     UserManagementService,
+    UserStillActive,
 )
 from app.core.middleware.tenant_context import tenant_context
+from app.db.mongo.privacy_audit import get_privacy_audit_collection
 from app.domain.auth import AuthenticatedUser
 from app.infrastructure.invitations import ConsoleInvitationNotifier, SqlAlchemyInvitationRepository
 from app.infrastructure.users import SqlAlchemyUserManagementRepository
@@ -70,6 +73,13 @@ class UserResponse(BaseModel):
     def public_role(cls, value):
         raw = value.value if hasattr(value, "value") else str(value)
         return "admin" if raw == "admin" else "user"
+
+
+class UserAnonymizeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
+        "motivo": "Pedido do titular por e-mail em 10/11/2026 (protocolo 42)",
+    }]})
+    motivo: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
 
 
 class AcceptedRowResponse(BaseModel):
@@ -131,7 +141,10 @@ async def get_user_management_service(
         SqlAlchemyInvitationRepository(session), ConsoleInvitationNotifier(),
         settings.invitation_acceptance_url, settings.invitation_ttl_hours,
     )
-    return UserManagementService(SqlAlchemyUserManagementRepository(session), invitations)
+    return UserManagementService(
+        SqlAlchemyUserManagementRepository(session), invitations,
+        privacy_audit=get_privacy_audit_collection(settings),
+    )
 
 
 router = APIRouter(prefix="/users", tags=["Usuários"])
@@ -183,6 +196,41 @@ async def deactivate_user(user_id: UUID, user: Admin, service: Service) -> Respo
     except ManagedUserNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{user_id}/anonymize",
+    response_model=UserResponse,
+    summary="Anonimizar dados pessoais de usuário desligado (LGPD)",
+    description=(
+        "S6-15 · Atende o pedido do titular de apagar os dados pessoais. "
+        "Troca nome, e-mail, CPF, telefone, chave PIX, departamento e gestor; "
+        "viagens, despesas e notas continuam pelo prazo fiscal, desvinculadas do "
+        "titular (mapa da S6-03). O usuário precisa "
+        "estar desativado antes (DELETE /users/{user_id}/deactivate). A ação fica "
+        "registrada na auditoria de privacidade, sem o dado apagado. Irreversível."
+    ),
+    responses={
+        403: {"description": "Apenas admin do tenant"},
+        404: {"description": "Usuário não existe neste tenant"},
+        409: {"description": "Usuário ainda ativo ou já anonimizado"},
+    },
+)
+async def anonymize_user(
+    user_id: UUID,
+    user: Admin,
+    service: Service,
+    body: UserAnonymizeRequest | None = None,
+):
+    try:
+        return await service.anonymize(
+            tenant_id(user), user_id, actor_id=user.id,
+            reason=body.motivo if body else None,
+        )
+    except ManagedUserNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+    except (UserStillActive, UserAlreadyAnonymized) as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
 
 
 MAX_CSV_BYTES = 2 * 1024 * 1024
