@@ -116,7 +116,9 @@ services:
 
   # Dados de demonstração, sob demanda (não sobe com `up`):
   #   docker compose -p credly-local run --rm seed
-  # Cria o super admin (admin@credly.com) e os tenants DEMO Aurora e Boreal.
+  # Cria o super admin (admin@credly.com), Empresa A/B e os tenants DEMO Aurora e Boreal,
+  # com viagens abertas, aguardando aprovação, aprovadas e rejeitadas, e as notificações
+  # in-app correspondentes (Mongo; opcional, só avisa se o Mongo estiver fora).
   # Idempotente. Senha de todos os usuários: CREDLY_SEED_PASSWORD (padrão 123456).
   seed:
     build: .
@@ -124,7 +126,7 @@ services:
     container_name: credly-seed
     profiles: [seed]
     restart: "no"
-    command: ["sh", "-c", "python -m app.db.seed && python -m app.db.seed_demo"]
+    command: ["sh", "-c", "python -m app.db.seed && python -m app.db.seed_demo && python -m app.db.seed_notifications"]
     environment:
       <<: *api-env
       CREDLY_SEED_PASSWORD: ${CREDLY_SEED_PASSWORD:-123456}
