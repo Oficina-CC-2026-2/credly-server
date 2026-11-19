@@ -1,6 +1,6 @@
 """Cenário compartilhado dos testes de viagens (SQLite em memória, auditoria e e-mail em memória)."""
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -69,8 +69,11 @@ def trip_spec(owner=COLAB_ID, status=TripStatus.aguardando_aprovacao, **extra):
     """Valores padrão de uma viagem; ``status`` aberta deixa end_date nulo (check do banco)."""
     spec = {"owner": owner, "status": status, "tenant": TENANT_A, "city": "Brasília",
             "start_date": date(2026, 11, 1), "expenses": [("registrada", "conforme", "25.00")]}
-    spec["end_date"] = None if status == TripStatus.aberta else date(2026, 11, 3)
     spec.update(extra)
+    if "end_date" not in spec:
+        spec["end_date"] = (
+            None if status == TripStatus.aberta else spec["start_date"] + timedelta(days=2)
+        )
     return spec
 
 

@@ -104,7 +104,7 @@ class TripListResponse(BaseModel):
 
     items: list[TripResponse]
     page: int = Field(ge=1)
-    page_size: int = Field(ge=1, le=100)
+    page_size: int = Field(ge=1, le=200)
     total: int = Field(ge=0)
 
 
@@ -458,9 +458,12 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     },
     "list_trips": {
         "summary": "Listar viagens",
-        "description": "Paginação por `page` (≥ 1) e `page_size` (1–100, padrão 20). "
-        "Colaborador vê só as próprias viagens; Admin e Financeiro veem as do tenant "
-        "(o Financeiro só lê, não decide).",
+        "description": "Paginação por `page` (≥ 1) e `page_size` (1–100, padrão 20) ou, "
+        "alternativamente, por janela com `limit` (1–200, padrão 50 quando só `offset` vem) e "
+        "`offset` (≥ 0); a janela tem prioridade e a resposta mantém `page`/`page_size`/`total`. "
+        "Filtros opcionais: `status`, `from` e `to` (inclusivos, sobre a data de início da "
+        "viagem), `user_id`. Colaborador vê só as próprias viagens; Admin e Financeiro veem as "
+        "do tenant (o Financeiro só lê, não decide).",
         "response_model": TripListResponse,
         "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 422: VALIDATION},
     },

@@ -120,6 +120,7 @@ def get_approval_audit_collection_dep() -> ApprovalAuditCollection:
 # Papéis que leem as viagens de todo o tenant (GET /trips e GET /trips/{id}). `financeiro`
 # só lê: decidir (aprovar/rejeitar) continua exclusivo de `admin` (Approver).
 TRIP_READ_ALL_ROLES = ("admin", "financeiro", "super_admin")
+DEFAULT_TRIP_LIMIT = 50
 
 Approver = Annotated[AuthenticatedUser, Depends(require_approver)]
 Notifier = Annotated[ApprovalNotifier, Depends(get_approval_notifier)]
@@ -340,19 +341,46 @@ async def list_trips(
     db: Session,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    status_filter: TripStatus | None = Query(None, alias="status"),
+    from_date: date | None = Query(None, alias="from"),
+    to_date: date | None = Query(None, alias="to"),
+    user_id: UUID | None = Query(None),
+    limit: int | None = Query(None, ge=1, le=200),
+    offset: int | None = Query(None, ge=0),
 ) -> TripListResponse:
+    if from_date is not None and to_date is not None and from_date > to_date:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "`from` deve ser anterior ou igual a `to`"
+        )
     base_filter = [Trip.tenant_id == user.tenant_id]
     if user.role not in TRIP_READ_ALL_ROLES:
         base_filter.append(Trip.user_id == user.id)
+    if status_filter is not None:
+        base_filter.append(Trip.status == status_filter)
+    if from_date is not None:
+        base_filter.append(Trip.start_date >= from_date)
+    if to_date is not None:
+        base_filter.append(Trip.start_date <= to_date)
+    if user_id is not None:
+        base_filter.append(Trip.user_id == user_id)
+
+    # `limit`/`offset` (janela) têm prioridade sobre `page`/`page_size`; a resposta
+    # mantém o mesmo formato, com `page` derivada da janela.
+    if limit is not None or offset is not None:
+        window_size = limit if limit is not None else DEFAULT_TRIP_LIMIT
+        window_start = offset or 0
+        page, page_size = window_start // window_size + 1, window_size
+    else:
+        window_size, window_start = page_size, (page - 1) * page_size
 
     total = await db.scalar(select(func.count(Trip.id)).where(*base_filter)) or 0
 
     query = (
         select(Trip)
         .where(*base_filter)
-        .order_by(Trip.start_date.desc(), Trip.created_at.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
+        .order_by(Trip.start_date.desc(), Trip.created_at.desc(), Trip.id)
+        .offset(window_start)
+        .limit(window_size)
     )
     trips = (await db.scalars(query)).all()
 
