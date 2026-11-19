@@ -187,11 +187,15 @@ async def delete_policy(
     status_code=status.HTTP_201_CREATED,
 )
 async def create_rule(
-    policy_id: UUID, body: RuleCreate, user: Admin, service: VersionService
+    policy_id: UUID, body: RuleCreate, user: Admin, service: VersionService,
+    response: Response,
 ):
-    return await service.create_rule(
+    rule = await service.create_rule(
         policy_id, tenant_id_from(user), user.id, body.model_dump()
     )
+    response.headers["X-Policy-Id"] = str(rule.policy_id)
+    response.headers["X-Policy-Version"] = str(rule._policy_version)
+    return rule
 
 
 @router.get("/{policy_id}/rules", response_model=list[RuleResponse])
@@ -213,21 +217,31 @@ async def update_rule(
     body: RuleUpdate,
     user: Admin,
     service: VersionService,
+    response: Response,
 ):
-    return await service.update_rule(
+    rule = await service.update_rule(
         policy_id,
         rule_id,
         tenant_id_from(user),
         user.id,
         body.model_dump(exclude_unset=True),
     )
+    response.headers["X-Policy-Id"] = str(rule.policy_id)
+    response.headers["X-Policy-Version"] = str(rule._policy_version)
+    return rule
 
 
 @router.delete(
     "/{policy_id}/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT
 )
 async def delete_rule(
-    policy_id: UUID, rule_id: UUID, user: Admin, service: VersionService
+    policy_id: UUID, rule_id: UUID, user: Admin, service: VersionService,
+    response: Response,
 ) -> Response:
-    await service.delete_rule(policy_id, rule_id, tenant_id_from(user), user.id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    resulting_policy_id, version = await service.delete_rule(
+        policy_id, rule_id, tenant_id_from(user), user.id
+    )
+    response.headers["X-Policy-Id"] = str(resulting_policy_id)
+    response.headers["X-Policy-Version"] = str(version)
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response

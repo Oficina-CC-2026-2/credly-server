@@ -87,8 +87,9 @@ class FakePolicyRepository:
         return rule
 
     async def delete_rule(self, policy_id, rule_id, tenant_id):
-        await self.get_rule(policy_id, rule_id, tenant_id)
+        rule = await self.get_rule(policy_id, rule_id, tenant_id)
         del self.rules[rule_id]
+        return rule.policy_id
 
 
 def user(role="admin", tenant_id=TENANT_A):
@@ -226,6 +227,8 @@ def test_rule_crud_supports_all_required_types():
                 )
                 assert response.status_code == 201
                 assert response.json()["tipo"] == rule_type.value
+                assert response.headers["X-Policy-Id"] == policy["id"]
+                assert response.headers["X-Policy-Version"] == "1"
 
             rules = (await client.get(f"/policies/{policy['id']}/rules")).json()
             assert {rule["tipo"] for rule in rules} == {item.value for item in PolicyRuleType}
@@ -237,9 +240,12 @@ def test_rule_crud_supports_all_required_types():
             )
             assert updated.status_code == 200
             assert Decimal(updated.json()["valor"]) == Decimal("999.99")
-            assert (
-                await client.delete(f"/policies/{policy['id']}/rules/{rule_id}")
-            ).status_code == 204
+            assert updated.headers["X-Policy-Id"] == policy["id"]
+            assert updated.headers["X-Policy-Version"] == "1"
+            deleted = await client.delete(f"/policies/{policy['id']}/rules/{rule_id}")
+            assert deleted.status_code == 204
+            assert deleted.headers["X-Policy-Id"] == policy["id"]
+            assert deleted.headers["X-Policy-Version"] == "1"
 
     asyncio.run(scenario())
 
