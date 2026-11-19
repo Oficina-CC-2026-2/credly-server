@@ -12,6 +12,7 @@ from app.application.users import (
     EmptyCSVError,
     InvalidCSVHeader,
     InvalidManagedRole,
+    LastActiveAdmin,
     ManagedUserNotFound,
     PUBLIC_ROLE,
     UserAlreadyAnonymized,
@@ -178,7 +179,14 @@ async def list_users(user: Admin, service: Service):
     return await service.list(tenant_id(user))
 
 
-@router.patch("/{user_id}", response_model=UserResponse)
+@router.patch(
+    "/{user_id}",
+    response_model=UserResponse,
+    responses={
+        404: {"description": "Usuário não existe neste tenant"},
+        409: {"description": "Rebaixaria o único admin ativo do tenant"},
+    },
+)
 async def update_user(user_id: UUID, body: UserUpdateRequest, user: Admin, service: Service):
     try:
         return await service.update(
@@ -188,14 +196,25 @@ async def update_user(user_id: UUID, body: UserUpdateRequest, user: Admin, servi
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
     except InvalidManagedRole as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+    except LastActiveAdmin as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
 
 
-@router.delete("/{user_id}/deactivate", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{user_id}/deactivate",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        404: {"description": "Usuário não existe neste tenant"},
+        409: {"description": "É o único admin ativo do tenant (inclui desativar a si mesmo)"},
+    },
+)
 async def deactivate_user(user_id: UUID, user: Admin, service: Service) -> Response:
     try:
         await service.deactivate(tenant_id(user), user_id)
     except ManagedUserNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+    except LastActiveAdmin as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

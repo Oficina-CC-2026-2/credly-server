@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.users import (
     ANONYMIZED_NAME,
+    LastActiveAdmin,
     ManagedUserNotFound,
     UserAlreadyAnonymized,
     UserStillActive,
@@ -50,7 +51,29 @@ class SqlAlchemyUserManagementRepository:
             raise ManagedUserNotFound("Usuário não encontrado")
         return user
 
+    async def _refuse_if_last_admin(self, tenant_id: UUID, user_id: UUID) -> None:
+        """Recusa tirar o único admin ativo do tenant (desativar ou rebaixar).
+
+        Trava todos os admins ativos, em ordem de id, antes de ler o alvo: dois admins
+        que se desativam ao mesmo tempo se serializam, e um deles vê o outro já inativo.
+        """
+        admins = list(await self.session.scalars(
+            select(User.id)
+            .where(User.tenant_id == tenant_id, User.role == UserRole.admin,
+                   User.is_active.is_(True))
+            .order_by(User.id)
+            .with_for_update()
+        ))
+        if admins == [user_id]:
+            await self.session.rollback()  # libera os locks
+            raise LastActiveAdmin(
+                "O tenant precisa de ao menos um admin ativo; "
+                "promova outro usuário a admin antes"
+            )
+
     async def update(self, tenant_id: UUID, user_id: UUID, changes: dict) -> User:
+        if "role" in changes and UserRole(changes["role"]) != UserRole.admin:
+            await self._refuse_if_last_admin(tenant_id, user_id)
         user = await self._locked(tenant_id, user_id)
         for field, value in changes.items():
             if field == "role" and UserRole(value) != user.role:
@@ -61,6 +84,7 @@ class SqlAlchemyUserManagementRepository:
         return user
 
     async def deactivate(self, tenant_id: UUID, user_id: UUID) -> User:
+        await self._refuse_if_last_admin(tenant_id, user_id)
         user = await self._locked(tenant_id, user_id)
         user.is_active = False
         _revoke_sessions(user)

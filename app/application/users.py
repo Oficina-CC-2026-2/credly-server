@@ -40,6 +40,10 @@ class UserAlreadyAnonymized(UserManagementError):
     pass
 
 
+class LastActiveAdmin(UserManagementError):
+    """O tenant ficaria sem nenhum admin ativo."""
+
+
 # S6-15 · anonimização a pedido do titular (LGPD, art. 18, IV e VI).
 # Segue o mapa da S6-03 (docs/lgpd/S6-03-mapa-de-dados.md): saem os dados com
 # retenção "enquanto ativo" (linhas 1, 3 a 7). Viagens, despesas e notas
