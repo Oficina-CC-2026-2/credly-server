@@ -23,25 +23,34 @@ Garantias:
   sem titular).
 - As datas acompanham o mês de execução: os 6 meses sempre terminam no mês
   anterior. Os IDs não mudam com a data, então rodar em outro mês também não duplica.
+- Cada nota (`Receipt`) tem um JPEG de verdade no armazenamento de objetos (MinIO), no mesmo
+  `object_key` do banco, com estabelecimento, data e valor da despesa. Sem isso, abrir uma
+  despesa semeada devolveria 404 em `POST /uploads/receipts/read`. O envio sobrescreve o objeto
+  (rodar de novo não duplica) e, se o armazenamento estiver fora, só avisa: o seed do banco
+  não falha por causa do MinIO.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import io
+import logging
 import os
 import random
 import unicodedata
 import uuid
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
+from app.core.object_storage import ReceiptStorageError, S3ReceiptStorage
 from app.core.security import hash_password
 from app.db.postgres.models import (
     Expense,
@@ -129,6 +138,22 @@ DESTINOS = (("Rio de Janeiro", True), ("Belo Horizonte", True), ("Porto Alegre",
             ("Goiânia", False), ("Campinas", False), ("Santos", False), ("Anápolis", False),
             ("Sorocaba", False))
 
+# Estabelecimentos fictícios que aparecem nas imagens das notas (nenhum nome real).
+ESTABELECIMENTOS = {
+    "Alimentação": ("Restaurante Sabor da Terra", "Cantina Bella Massa", "Padaria Pão Quente",
+                    "Lanchonete Ponto Certo", "Café Grão Nobre"),
+    "Hospedagem": ("Hotel Rota Central", "Pousada Vale Verde", "Hotel Praça Maior",
+                   "Hotel Aeroporto Plaza"),
+    "Transporte": ("Táxi Cidade 24h", "Pedágio Rodovia Sul", "Cooperativa de Táxi Central",
+                   "Transporte Executivo Veloz"),
+    "Combustível": ("Posto Estrela do Caminho", "Auto Posto Via Norte", "Posto Rota 116"),
+    CATEGORIA_AEREA: ("Linhas Aéreas Horizonte", "Voe Brasil Transportes Aéreos"),
+    "Outros": ("Papelaria Central", "Farmácia Saúde Viva", "Copiadora Express"),
+}
+WORKERS_ENVIO = 8  # PUTs simultâneos no MinIO (são ~1000 objetos pequenos)
+
+log = logging.getLogger("credly.seed_demo")
+
 
 # ============================================================== utilitários
 def sid(*partes: Any) -> UUID:
@@ -171,6 +196,21 @@ def gerar_cnpj(rng: random.Random) -> str:
 
 def _dinheiro(v: float) -> Decimal:
     return Decimal(str(v)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _numero_br(v: Decimal) -> str:
+    """1234.5 -> '1.234,50'."""
+    return f"{v:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def chave_da_nota(tenant_id: UUID, expense_id: UUID) -> str:
+    """Chave do objeto da nota no armazenamento: `{tenant}/receipts/{uuid v4}.jpg`.
+
+    A API só entrega URL de leitura para chaves no formato que ela mesma gera nos envios
+    (UUID v4), e o ID da despesa do seed é um uuid5. Então o seed força os bits de versão 4
+    no mesmo valor: a chave continua determinística (idempotente) e passa na validação.
+    """
+    return f"{tenant_id}/receipts/{uuid.UUID(int=expense_id.int, version=4)}.jpg"
 
 
 def _add_meses(d: date, n: int) -> date:
@@ -300,7 +340,7 @@ def _gerar_despesas(dados: dict[str, list[dict]], rng: random.Random, t: DemoTen
         ))
         dados["receipts"].append(dict(
             id=sid("receipt", t.chave, chave, i), tenant_id=t.id, expense_id=exp_id,
-            object_key=f"{t.id}/receipts/{exp_id}.jpg", ocr_status=ReceiptOcrStatus.concluido,
+            object_key=chave_da_nota(t.id, exp_id), ocr_status=ReceiptOcrStatus.concluido,
             created_at=_dt(dia, rng.randint(8, 21), rng.randint(0, 59)),
         ))
 
@@ -463,6 +503,139 @@ async def aplicar(engine: AsyncEngine, *, referencia: date | None = None, reseta
     return dados
 
 
+# ============================================================== imagens das notas
+class ArmazenamentoDeNotas(Protocol):
+    """O pedaço de `S3ReceiptStorage` que o seed usa (os testes passam um fake)."""
+
+    def upload_receipt(self, tenant_id: UUID, object_key: str, data: bytes, *,
+                       content_type: str = ..., timeout: float = ...) -> None: ...
+
+
+@dataclass(frozen=True)
+class NotaDemo:
+    tenant_id: UUID
+    object_key: str
+    estabelecimento: str
+    cnpj: str
+    cliente: str
+    categoria: str
+    valor: Decimal
+    data: date
+
+
+def notas_a_enviar(dados: dict[str, list[dict]]) -> list[NotaDemo]:
+    """Uma `NotaDemo` por `Receipt` gerado, com os dados da despesa a que ela pertence."""
+    empresas = {t.id: t.nome for t in TENANTS}
+    categorias = {t.id: {cid: nome for nome, cid in categoria_ids(t.id).items()} for t in TENANTS}
+    despesas = {d["id"]: d for d in dados["expenses"]}
+    notas = []
+    for r in dados["receipts"]:
+        d = despesas[r["expense_id"]]
+        categoria = categorias[r["tenant_id"]][d["category_id"]]
+        opcoes = ESTABELECIMENTOS.get(categoria, ESTABELECIMENTOS["Outros"])
+        c = gerar_cnpj(random.Random(str(r["expense_id"])))
+        notas.append(NotaDemo(
+            tenant_id=r["tenant_id"], object_key=r["object_key"],
+            estabelecimento=opcoes[r["expense_id"].int % len(opcoes)],
+            cnpj=f"{c[:2]}.{c[2:5]}.{c[5:8]}/{c[8:12]}-{c[12:]}", cliente=empresas[r["tenant_id"]],
+            categoria=categoria, valor=d["amount"], data=d["expense_date"],
+        ))
+    return notas
+
+
+def renderizar_nota(nota: NotaDemo) -> bytes:
+    """JPEG branco e legível de um cupom fiscal fictício: estabelecimento, CNPJ, data, cliente,
+    categoria e total. Os mesmos dados da despesa, então uma releitura por OCR bate com o banco."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    titulo, corpo, total = (ImageFont.load_default(size=s) for s in (28, 21, 32))
+    separador = "-" * 38
+    linhas = [
+        (nota.estabelecimento, titulo), (f"CNPJ {nota.cnpj}", corpo),
+        ("CUPOM FISCAL (DEMONSTRAÇÃO)", corpo), (separador, corpo),
+        (f"Data: {nota.data:%d/%m/%Y}", corpo), (f"Cliente: {nota.cliente}", corpo),
+        (f"Despesa: {nota.categoria}", corpo), (separador, corpo),
+        (f"TOTAL  R$ {_numero_br(nota.valor)}", total), (separador, corpo),
+        ("Documento fictício do seed do Credly", corpo),
+    ]
+    margem, espaco = 32, 16
+    largura = 600
+    altura = 2 * margem + sum(f.size + espaco for _, f in linhas)
+    imagem = Image.new("RGB", (largura, altura), "white")
+    desenho = ImageDraw.Draw(imagem)
+    desenho.rectangle((8, 8, largura - 9, altura - 9), outline=(200, 200, 200), width=2)
+    y = margem
+    for texto, fonte in linhas:
+        # A fonte embutida do Pillow não tem acentos (viram quadradinhos); cupom sem acento é comum.
+        desenho.text((margem, y), _sem_acento(texto), font=fonte, fill=(20, 20, 20))
+        y += fonte.size + espaco
+    saida = io.BytesIO()
+    imagem.save(saida, format="JPEG", quality=85, optimize=True)
+    return saida.getvalue()
+
+
+def _motivo(exc: BaseException) -> str:
+    # ReceiptStorageError nunca carrega URL nem chave; as demais só entram pelo tipo.
+    return str(exc) if isinstance(exc, ReceiptStorageError) else type(exc).__name__
+
+
+def enviar_notas(dados: dict[str, list[dict]], armazenamento: ArmazenamentoDeNotas | None, *,
+                 workers: int = WORKERS_ENVIO) -> tuple[int, int]:
+    """Grava no armazenamento a imagem de cada nota semeada. Devolve (enviadas, falhas).
+
+    Nunca levanta: o seed não pode falhar por causa do MinIO. A primeira nota é enviada
+    sozinha, como sonda; se ela falha (storage fora, credencial errada), as outras nem são
+    tentadas, para não esperar ~1000 timeouts. Depois, os PUTs vão em paralelo. Sobrescreve o
+    que já existe, então rodar de novo mantém a imagem igual à despesa atual.
+    """
+    notas = notas_a_enviar(dados)
+    if not notas:
+        return 0, 0
+    if armazenamento is None:
+        log.warning("Armazenamento de notas não configurado: as %d notas ficam sem imagem.", len(notas))
+        return 0, len(notas)
+
+    def enviar(nota: NotaDemo) -> None:
+        armazenamento.upload_receipt(nota.tenant_id, nota.object_key, renderizar_nota(nota))
+
+    try:
+        enviar(notas[0])
+    except Exception as exc:  # noqa: BLE001 - qualquer falha aqui vira aviso, nunca aborta o seed
+        log.warning("Armazenamento de notas indisponível (%s): as %d notas ficam sem imagem.",
+                    _motivo(exc), len(notas))
+        return 0, len(notas)
+
+    falhas, ultimo = 0, None
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for futuro in [pool.submit(enviar, n) for n in notas[1:]]:
+            if (exc := futuro.exception()) is not None:
+                falhas, ultimo = falhas + 1, exc
+    if falhas:
+        log.warning("%d de %d notas não foram enviadas ao armazenamento (último erro: %s).",
+                    falhas, len(notas), _motivo(ultimo))
+    return len(notas) - falhas, falhas
+
+
+def _armazenamento_do_ambiente() -> S3ReceiptStorage | None:
+    """`S3ReceiptStorage` das variáveis CREDLY_OBJECT_STORAGE_*; None se a configuração é inválida.
+
+    Dentro do compose o PUT vai ao endpoint interno (`http://minio:9000`); fora dele, ao endpoint
+    público (`http://localhost:9000`).
+    """
+    from app.infrastructure.settings import get_settings
+
+    s = get_settings()
+    try:
+        return S3ReceiptStorage(
+            endpoint=s.object_storage_endpoint, internal_endpoint=s.object_storage_internal_endpoint,
+            access_key=s.object_storage_access_key, secret_key=s.object_storage_secret_key.get_secret_value(),
+            bucket=s.object_storage_bucket, region=s.object_storage_region,
+        )
+    except ValueError:
+        log.warning("Configuração de CREDLY_OBJECT_STORAGE_* inválida.")
+        return None
+
+
 # ============================================================== CLI
 def _resumo(dados: dict[str, list[dict]]) -> str:
     linhas = []
@@ -481,8 +654,7 @@ def _resumo(dados: dict[str, list[dict]]) -> str:
                       f"{len(despesas)} despesas ({alertas} com alerta de política)")
         linhas.append("   viagens: " + ", ".join(f"{n} {s}" for s, n in por_status.items()))
         for mes in sorted(por_mes):
-            valor = f"{por_mes[mes]:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
-            linhas.append(f"   {mes}  R$ {valor:>10}")
+            linhas.append(f"   {mes}  R$ {_numero_br(por_mes[mes]):>10}")
     return "\n".join(linhas)
 
 
@@ -514,6 +686,9 @@ async def _main(argv: list[str] | None = None) -> None:
 
     print("Seed de demonstração aplicado (pode rodar de novo, não duplica).")
     print(_resumo(dados))
+    # Depois do commit: o banco já está pronto, e uma falha do MinIO só gera aviso.
+    enviadas, falhas = enviar_notas(dados, _armazenamento_do_ambiente())
+    print(f"\nImagens das notas no armazenamento: {enviadas} enviadas, {falhas} sem imagem.")
     print("\nLogins (senha de todos: a de CREDLY_SEED_DEMO_PASSWORD; sem ela, a de demonstração do README):")
     for t in TENANTS:
         print(f"   admin@{t.dominio}   financeiro1@{t.dominio}   colaborador@{t.dominio}")

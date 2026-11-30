@@ -135,14 +135,21 @@ services:
     container_name: credly-seed
     profiles: [seed]
     restart: "no"
+    # Código do working tree (como api/worker): o seed roda o que está em ./app sem rebuild.
+    volumes:
+      - ./app:/code/app
     # A exigência vale só ao rodar o seed (o `:?` no environment quebraria qualquer `up` sem a variável).
     command: ["sh", "-c", ": \"$${CREDLY_SEED_PASSWORD:?Configure CREDLY_SEED_PASSWORD no .env}\" && python -m app.db.seed && python -m app.db.seed_demo && python -m app.db.seed_notifications"]
     environment:
       <<: *api-env
       CREDLY_SEED_PASSWORD: ${CREDLY_SEED_PASSWORD:-}
       CREDLY_SEED_DEMO_PASSWORD: ${CREDLY_SEED_PASSWORD:-}
+    # CREDLY_OBJECT_STORAGE_* vêm do *api-env: o seed_demo envia as imagens das notas ao MinIO
+    # pelo endpoint interno (http://minio:9000), depois que o bucket existe (minio-init).
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      minio-init:
         condition: service_completed_successfully
 
   db:
