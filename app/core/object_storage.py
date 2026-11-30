@@ -138,15 +138,30 @@ class S3ReceiptStorage:
             raise InvalidReceiptUpload("Chave de nota inválida para este tenant")
 
     def _internal_request(
-        self, method: str, object_key: str, timeout: float, *, ok_statuses: tuple[int, ...]
+        self,
+        method: str,
+        object_key: str,
+        timeout: float,
+        *,
+        ok_statuses: tuple[int, ...],
+        body: bytes | None = None,
+        content_type: str | None = None,
     ) -> int:
         """Chamada assinada do servidor ao armazenamento; devolve o status HTTP.
 
         Só 2xx e os ``ok_statuses`` (ex.: 404 numa conferência) voltam como status; o
-        resto vira ReceiptStorageError sem URL nem chave na mensagem.
+        resto vira ReceiptStorageError sem URL nem chave na mensagem. Com ``body`` (PUT), o
+        tamanho e o Content-Type entram na assinatura, como nas URLs de envio do app.
         """
-        url = self._presign(method, object_key, internal=True)
-        request = urllib.request.Request(url, method=method)
+        if body is None:
+            url = self._presign(method, object_key, internal=True)
+            request = urllib.request.Request(url, method=method)
+        else:
+            signed = {"content-length": str(len(body)), "content-type": content_type or ""}
+            url = self._presign(method, object_key, headers=signed, internal=True)
+            request = urllib.request.Request(
+                url, data=body, method=method, headers={"Content-Type": content_type or ""}
+            )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.status
@@ -168,6 +183,32 @@ class S3ReceiptStorage:
         """Apaga o objeto. Objeto já ausente conta como apagado (DELETE é idempotente)."""
         self._check_own_key(tenant_id, object_key)
         self._internal_request("DELETE", object_key, timeout, ok_statuses=(404,))
+
+    def upload_receipt(
+        self,
+        tenant_id: UUID,
+        object_key: str,
+        data: bytes,
+        *,
+        content_type: str = "image/jpeg",
+        timeout: float = 15.0,
+    ) -> None:
+        """PUT do servidor ao armazenamento (usado pelo seed de demonstração).
+
+        Mesmas regras do envio do app: só chave do próprio tenant, tipo permitido e tamanho
+        dentro do limite. Sobrescreve o objeto se já existir (PUT é idempotente).
+        """
+        self._check_own_key(tenant_id, object_key)
+        normalized_type = content_type.strip().lower()
+        if normalized_type not in ALLOWED_RECEIPT_TYPES:
+            raise InvalidReceiptUpload("Formato inválido. Envie JPEG, PNG ou PDF")
+        if not data or len(data) > self.max_size_bytes:
+            raise InvalidReceiptUpload(
+                f"O arquivo deve ter no máximo {self.max_size_bytes // (1024 * 1024)} MB"
+            )
+        self._internal_request(
+            "PUT", object_key, timeout, ok_statuses=(), body=data, content_type=normalized_type
+        )
 
     def download_receipt(self, tenant_id: UUID, object_key: str, timeout: float = 10.0) -> bytes:
         expected_prefix = f"{tenant_id}/receipts/"
