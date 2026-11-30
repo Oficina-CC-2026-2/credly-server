@@ -2,6 +2,7 @@
 import io
 import logging
 import urllib.error
+import urllib.request
 from datetime import date, datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
@@ -52,8 +53,10 @@ class UrlopenRecorder:
     def __init__(self, outcome=204):
         self.outcome = outcome
         self.calls: list[tuple[str, str]] = []
+        self.requests: list[urllib.request.Request] = []
 
     def __call__(self, request, timeout=None):
+        self.requests.append(request)
         self.calls.append((request.get_method(), request.full_url))
         if isinstance(self.outcome, BaseException):
             raise self.outcome
@@ -98,6 +101,40 @@ def test_signature_is_bound_to_the_host_that_receives_the_request(urlopen):
     public = internal._presign("HEAD", KEY, now=now)
     private = internal._presign("HEAD", KEY, now=now, internal=True)
     assert public.split("X-Amz-Signature=")[1] != private.split("X-Amz-Signature=")[1]
+
+
+def test_upload_sends_a_signed_put_with_the_bytes_to_the_internal_endpoint(urlopen):
+    internal = storage(internal_endpoint="http://minio:9000")
+    internal.upload_receipt(TENANT, KEY, b"\xff\xd8\xff-jpeg")
+
+    (request,) = urlopen.requests
+    assert request.get_method() == "PUT" and request.data == b"\xff\xd8\xff-jpeg"
+    assert urlsplit(request.full_url).netloc == "minio:9000"
+    assert urlsplit(request.full_url).path == f"/private-receipts/{KEY}"
+    # tamanho e tipo entram na assinatura, como nas URLs de envio do app
+    assert "X-Amz-SignedHeaders=content-length%3Bcontent-type%3Bhost" in request.full_url
+    assert request.get_header("Content-type") == "image/jpeg"
+
+
+def test_upload_refuses_foreign_keys_bad_types_and_oversized_bodies(urlopen):
+    small = storage(max_size_bytes=4)
+    with pytest.raises(InvalidReceiptUpload):
+        small.upload_receipt(TENANT, f"{OTHER_TENANT}/receipts/{uuid4()}.jpg", b"x")
+    with pytest.raises(InvalidReceiptUpload):
+        small.upload_receipt(TENANT, KEY, b"x", content_type="text/html")
+    with pytest.raises(InvalidReceiptUpload):
+        small.upload_receipt(TENANT, KEY, b"12345")
+    with pytest.raises(InvalidReceiptUpload):
+        small.upload_receipt(TENANT, KEY, b"")
+    assert urlopen.requests == []
+
+
+@pytest.mark.parametrize("outcome", [500, 403, urllib.error.URLError("refused"), TimeoutError()])
+def test_upload_failures_raise_without_leaking_url_or_key(urlopen, outcome):
+    urlopen.outcome = outcome
+    with pytest.raises(ReceiptStorageError) as exc:
+        storage().upload_receipt(TENANT, KEY, b"jpeg")
+    assert KEY not in str(exc.value) and "X-Amz" not in str(exc.value)
 
 
 def test_delete_of_a_missing_object_is_not_an_error(urlopen):
