@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.middleware.tenant_context import tenant_context
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
+from app.domain.clock import local_date
 from app.modules.analytics.dashboard import (
     MAX_MONTHS,
     InvalidPeriod,
@@ -256,7 +257,7 @@ async def read_manager_dashboard(
         try:
             period = resolve_period(first, last, now)
         except InvalidPeriod as error:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(error)) from None
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
         dashboard = await build_manager_dashboard(session, user.tenant_id, period, now)
         return ManagerDashboardResponse(
             period=DashboardPeriod(
@@ -346,8 +347,8 @@ def _unified_dashboard(data: dict, now: datetime) -> ManagerDashboardResponse:
 
     data.update({
         "period": DashboardPeriod(
-            start=by_month_totals[0].month if by_month_totals else _month(now.date()),
-            end=by_month_totals[-1].month if by_month_totals else _month(now.date()),
+            start=by_month_totals[0].month if by_month_totals else _month(local_date(now)),
+            end=by_month_totals[-1].month if by_month_totals else _month(local_date(now)),
             timezone="America/Sao_Paulo",
         ),
         "currency": "BRL",
