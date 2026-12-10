@@ -8,14 +8,13 @@ services:
       - "${API_HOST_IP:-127.0.0.1}:8000:8000"
     volumes:
       - ./app:/code/app
-    command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --no-server-header
+    # --log-config: as linhas do Uvicorn (inclusive as do --reload, que ainda não importou a app) saem em
+    # JSON, como o resto do log (README, seção de logs).
+    command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --no-server-header --log-config app/infrastructure/uvicorn_logging.json
     environment: &api-env
-      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
-      CREDLY_POSTGRES_USER: ${POSTGRES_USER:-credly}
-      CREDLY_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-credly}
-      CREDLY_POSTGRES_DB: ${POSTGRES_DB:-credly}
-      CREDLY_POSTGRES_HOST: db
-      CREDLY_POSTGRES_PORT: "5432"
+      # api, worker e beat conectam como api_user (sem superusuário e sem BYPASSRLS): o RLS vale de
+      # verdade. A credencial do dono do schema (POSTGRES_USER) só entra em `migrate` e `seed`.
+      CREDLY_APP_DATABASE_URL: postgresql+asyncpg://api_user:${POSTGRES_APP_PASSWORD:-credly-app-dev}@db:5432/${POSTGRES_DB:-credly}
       CREDLY_REDIS_URL: redis://redis:6379/0
       CREDLY_ENVIRONMENT: ${CREDLY_ENVIRONMENT:-development}
       CREDLY_MONGO_URL: mongodb://mongo:27017
@@ -30,6 +29,66 @@ services:
       CREDLY_CORS_ALLOWED_ORIGINS: ${CREDLY_CORS_ALLOWED_ORIGINS:-http://localhost:8081,http://127.0.0.1:8081,http://localhost:5173,http://127.0.0.1:5173}
       CREDLY_ACCESS_TOKEN_TTL_SECONDS: ${CREDLY_ACCESS_TOKEN_TTL_SECONDS:-300}
       CREDLY_REFRESH_TOKEN_TTL_SECONDS: ${CREDLY_REFRESH_TOKEN_TTL_SECONDS:-604800}
+      # LGPD: sem estas, development usa uma chave pública de desenvolvimento (CPF, telefone e PIX cifrados).
+      CREDLY_PII_ENCRYPTION_KEYS: ${CREDLY_PII_ENCRYPTION_KEYS:-}
+      CREDLY_PII_BLIND_INDEX_KEY: ${CREDLY_PII_BLIND_INDEX_KEY:-}
+      # Demais configurações de settings.py. Sem valor aqui (`NOME:`), a variável passa do .env quando
+      # está definida e, quando não está, nem chega ao contêiner: vale o padrão do código. Por isso não
+      # se repete o padrão (um valor vazio quebraria as numéricas). Configuração nova de settings.py:
+      # uma linha com o nome. tests/test_compose_settings_passthrough.py falha se faltar.
+      CREDLY_APP_NAME:
+      CREDLY_APP_VERSION:
+      CREDLY_AUTH_COOKIE_SECURE:
+      CREDLY_AUTH_REFRESH_COOKIE_PATH:
+      CREDLY_AUTH_REFRESH_REUSE_GRACE_SECONDS:
+      CREDLY_FRONTEND_URL:
+      CREDLY_INVITATION_ACCEPTANCE_URL:
+      CREDLY_INVITATION_TTL_HOURS:
+      CREDLY_JWT_AUDIENCE:
+      CREDLY_JWT_ISSUER:
+      CREDLY_LLM_API_KEY:
+      CREDLY_LLM_BASE_URL:
+      CREDLY_LLM_MODEL:
+      CREDLY_LLM_TIMEOUT_SECONDS:
+      CREDLY_LLM_USE_RESPONSE_FORMAT:
+      CREDLY_LOGIN_ACCOUNT_ATTEMPTS:
+      CREDLY_LOGIN_ACCOUNT_BACKOFF_SECONDS:
+      CREDLY_LOGIN_ACCOUNT_MAX_BACKOFF_SECONDS:
+      CREDLY_LOGIN_ACCOUNT_WINDOW_SECONDS:
+      CREDLY_LOG_LEVEL:
+      CREDLY_METRICS_TOKEN:
+      CREDLY_OBJECT_STORAGE_REGION:
+      CREDLY_OCR_CONFIDENCE_THRESHOLD:
+      CREDLY_OCR_PDF_MAX_BYTES:
+      CREDLY_OCR_PDF_MAX_PAGES:
+      CREDLY_OCR_REQUEUE_AFTER_MINUTES:
+      CREDLY_OCR_REQUEUE_BATCH_SIZE:
+      CREDLY_OCR_REQUEUE_INTERVAL_SECONDS:
+      CREDLY_OCR_REQUEUE_MAX_ATTEMPTS:
+      CREDLY_OCR_TESSERACT_FALLBACK_PSMS:
+      CREDLY_OCR_TESSERACT_PSM:
+      CREDLY_PASSWORD_RESET_TTL_MINUTES:
+      CREDLY_RECEIPT_MAX_SIZE_BYTES:
+      CREDLY_RECEIPT_URL_TTL_SECONDS:
+      CREDLY_RETENTION_AUDIT_DAYS:
+      CREDLY_RETENTION_BATCH_SIZE:
+      CREDLY_RETENTION_DEACTIVATED_USER_DAYS:
+      CREDLY_RETENTION_DRY_RUN:
+      CREDLY_RETENTION_ENABLED:
+      CREDLY_RETENTION_EXPIRED_TOKEN_DAYS:
+      CREDLY_RETENTION_NOTIFICATION_DAYS:
+      CREDLY_RETENTION_PRIVACY_AUDIT_DAYS:
+      CREDLY_RETENTION_RECEIPT_DAYS:
+      CREDLY_SECURITY_HSTS_ENABLED:
+      CREDLY_SENTRY_DSN:
+      CREDLY_SENTRY_TRACES_SAMPLE_RATE:
+      CREDLY_SMTP_FROM:
+      CREDLY_SMTP_HOST:
+      CREDLY_SMTP_PASSWORD:
+      CREDLY_SMTP_PORT:
+      CREDLY_SMTP_STARTTLS:
+      CREDLY_SMTP_TIMEOUT_SECONDS:
+      CREDLY_SMTP_USERNAME:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Configure JWT_SECRET_KEY no .env}
     depends_on:
       migrate:
@@ -52,7 +111,10 @@ services:
     container_name: credly-migrate
     restart: "no"
     command: uv run --no-sync alembic upgrade head
-    environment: *api-env
+    environment:
+      <<: *api-env
+      # Credencial do dono: aplica as migrations e define a senha do api_user (CREDLY_APP_DATABASE_URL).
+      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
     depends_on:
       db:
         condition: service_healthy
@@ -63,14 +125,12 @@ services:
     container_name: credly-ocr-worker
     volumes:
       - ./app:/code/app
-    command: uv run --no-sync celery -A app.modules.ocr.worker:celery_app worker --loglevel=info
+    command: uv run --no-sync celery --quiet -A app.modules.ocr.worker:celery_app worker --loglevel=info
     environment:
-      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
-      CREDLY_POSTGRES_USER: ${POSTGRES_USER:-credly}
-      CREDLY_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-credly}
-      CREDLY_POSTGRES_DB: ${POSTGRES_DB:-credly}
-      CREDLY_POSTGRES_HOST: db
-      CREDLY_POSTGRES_PORT: "5432"
+      # Mesmas configurações da API (todas as de settings.py chegam ao worker); abaixo só o que difere
+      # ou tem padrão próprio de desenvolvimento.
+      <<: *api-env
+      CREDLY_APP_DATABASE_URL: postgresql+asyncpg://api_user:${POSTGRES_APP_PASSWORD:-credly-app-dev}@db:5432/${POSTGRES_DB:-credly}
       CREDLY_REDIS_URL: redis://redis:6379/0
       CREDLY_ENVIRONMENT: ${CREDLY_ENVIRONMENT:-development}
       CREDLY_MONGO_URL: mongodb://mongo:27017
@@ -86,6 +146,19 @@ services:
       CREDLY_LLM_TIMEOUT_SECONDS: ${CREDLY_LLM_TIMEOUT_SECONDS:-20}
       CREDLY_LLM_USE_RESPONSE_FORMAT: ${CREDLY_LLM_USE_RESPONSE_FORMAT:-true}
       CREDLY_OCR_CONFIDENCE_THRESHOLD: ${CREDLY_OCR_CONFIDENCE_THRESHOLD:-0.85}
+      # LGPD: sem estas, development usa uma chave pública de desenvolvimento (CPF, telefone e PIX cifrados).
+      CREDLY_PII_ENCRYPTION_KEYS: ${CREDLY_PII_ENCRYPTION_KEYS:-}
+      CREDLY_PII_BLIND_INDEX_KEY: ${CREDLY_PII_BLIND_INDEX_KEY:-}
+      # LGPD: expurgo por prazo (desligado e em simulação por padrão; ver docs/lgpd).
+      CREDLY_RETENTION_ENABLED: ${CREDLY_RETENTION_ENABLED:-false}
+      CREDLY_RETENTION_DRY_RUN: ${CREDLY_RETENTION_DRY_RUN:-true}
+      CREDLY_RETENTION_BATCH_SIZE: ${CREDLY_RETENTION_BATCH_SIZE:-500}
+      CREDLY_RETENTION_DEACTIVATED_USER_DAYS: ${CREDLY_RETENTION_DEACTIVATED_USER_DAYS:-365}
+      CREDLY_RETENTION_RECEIPT_DAYS: ${CREDLY_RETENTION_RECEIPT_DAYS:-1825}
+      CREDLY_RETENTION_EXPIRED_TOKEN_DAYS: ${CREDLY_RETENTION_EXPIRED_TOKEN_DAYS:-30}
+      CREDLY_RETENTION_AUDIT_DAYS: ${CREDLY_RETENTION_AUDIT_DAYS:-1825}
+      CREDLY_RETENTION_PRIVACY_AUDIT_DAYS: ${CREDLY_RETENTION_PRIVACY_AUDIT_DAYS:-1825}
+      CREDLY_RETENTION_NOTIFICATION_DAYS: ${CREDLY_RETENTION_NOTIFICATION_DAYS:-730}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -104,16 +177,9 @@ services:
     container_name: credly-celery-beat
     volumes:
       - ./app:/code/app
-    command: uv run --no-sync celery -A app.modules.analytics.worker:celery_app beat --loglevel=info
-    environment:
-      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
-      CREDLY_POSTGRES_USER: ${POSTGRES_USER:-credly}
-      CREDLY_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-credly}
-      CREDLY_POSTGRES_DB: ${POSTGRES_DB:-credly}
-      CREDLY_POSTGRES_HOST: db
-      CREDLY_POSTGRES_PORT: "5432"
-      CREDLY_REDIS_URL: redis://redis:6379/0
-      CREDLY_ENVIRONMENT: ${CREDLY_ENVIRONMENT:-development}
+    # A imagem roda sem root e /code é somente leitura para ela: a agenda do Beat vai para /tmp.
+    command: uv run --no-sync celery --quiet -A app.modules.analytics.worker:celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule
+    environment: *api-env
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -142,6 +208,8 @@ services:
     command: ["sh", "-c", ": \"$${CREDLY_SEED_PASSWORD:?Configure CREDLY_SEED_PASSWORD no .env}\" && python -m app.db.seed && python -m app.db.seed_demo && python -m app.db.seed_notifications"]
     environment:
       <<: *api-env
+      # O seed escreve em todos os tenants: usa a credencial do dono, não a da aplicação.
+      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-credly}:${POSTGRES_PASSWORD:-credly}@db:5432/${POSTGRES_DB:-credly}
       CREDLY_SEED_PASSWORD: ${CREDLY_SEED_PASSWORD:-}
       CREDLY_SEED_DEMO_PASSWORD: ${CREDLY_SEED_PASSWORD:-}
     # CREDLY_OBJECT_STORAGE_* vêm do *api-env: o seed_demo envia as imagens das notas ao MinIO
@@ -170,6 +238,9 @@ services:
       timeout: 5s
       retries: 5
 
+  # Desenvolvimento não precisa do volume-init da homologação: aqui Postgres, Redis e Mongo mantêm as
+  # capabilities padrão e o entrypoint oficial (root) acerta o dono do volume antes de dar o processo ao
+  # usuário do serviço (testado sobre um volume do Redis com AOF de root, como a main o deixava).
   redis:
     image: redis:7-alpine
     ports:
