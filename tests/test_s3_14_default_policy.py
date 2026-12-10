@@ -26,6 +26,7 @@ from app.modules.policies.default_policy import (
     seed_default_policy,
 )
 from app.modules.policies.engine import EvaluationStatus, ExpenseInput
+from app.domain.clock import today_sao_paulo
 from app.modules.policies.service import PolicyVersionService
 
 
@@ -53,7 +54,7 @@ def test_seed_default_policy_creates_active_policy_with_rules():
             assert policy.tenant_id == tenant_id
             assert policy.ativa is True
             assert policy.versao == 1
-            assert policy.vigente_desde == date.today()
+            assert policy.vigente_desde == today_sao_paulo()
             assert policy.nome == "Política Padrão - Acme Corp"
 
             rules = (
@@ -238,7 +239,7 @@ def test_evaluate_expenses_against_default_seeded_policy():
             await session.commit()
 
             service = PolicyVersionService(PolicyRepository(session))
-            today = date.today()
+            today = today_sao_paulo()
 
             alim_id = get_default_category_id(tenant_id, "Alimentação")
             hosp_id = get_default_category_id(tenant_id, "Hospedagem")

@@ -5,6 +5,14 @@ def normalize_cnpj(value: str) -> str:
     return re.sub(r"\D", "", value)
 
 
+def format_cnpj(value: str) -> str:
+    """``12345678000195`` -> ``12.345.678/0001-95``; texto que não tem 14 dígitos volta como veio."""
+    digits = normalize_cnpj(value)
+    if len(digits) != 14:
+        return value
+    return f"{digits[:2]}.{digits[2:5]}.{digits[5:8]}/{digits[8:12]}-{digits[12:]}"
+
+
 def is_valid_cnpj(value: str) -> bool:
     digits = normalize_cnpj(value)
     if len(digits) != 14 or digits == digits[0] * 14:

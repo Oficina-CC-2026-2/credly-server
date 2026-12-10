@@ -19,3 +19,4 @@ class AuthenticatedUser:
     tenant_id: UUID | None
     role: str
     token_version: int = 0
+    session_id: str | None = None

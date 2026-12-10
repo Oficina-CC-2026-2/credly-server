@@ -139,6 +139,12 @@ async def test_approval_denies_foreign_read_and_decisions_without_audit(isolated
 
 async def test_dashboard_ignores_foreign_tenant_values_and_filters(isolated):
     c = isolated
+    # O dashboard só soma viagens aprovadas (commit 19b0129); as duas do cenário nascem abertas.
+    async with c.initial_data.begin() as db:
+        for trip_id in (c.trip, c.foreign_trip):
+            trip = await db.get(Trip, trip_id)
+            trip.status = TripStatus.aprovada
+            trip.end_date = date(2026, 11, 8)
     async with await api(c, "admin") as http:
         before = await http.get("/analytics/dashboard")
         assert before.status_code == 200

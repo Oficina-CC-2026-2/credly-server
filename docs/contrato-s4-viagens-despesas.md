@@ -9,7 +9,7 @@ Todas as rotas exigem `Authorization: Bearer <access_token>`. O `tenant_id` e o
 
 | Rota | História | Sucesso | Erros |
 | --- | --- | --- | --- |
-| `POST /trips` | S4-02 | 201 Created | 401, 403, 422 |
+| `POST /trips` | S4-02 | 201 Created; 200 em repetição idempotente | 401, 403, 409, 422 |
 | `GET /trips?page=1&page_size=20` | S4-02 | 200 OK | 401, 403, 422 |
 | `GET /trips/{trip_id}` | S4-02 | 200 OK | 401, 403, 404 |
 | `POST /trips/{trip_id}/expenses` | S4-04 | 201 Created | 401, 403, 404, 409, 422 |
@@ -21,17 +21,22 @@ Todas as rotas exigem `Authorization: Bearer <access_token>`. O `tenant_id` e o
 | `POST /expenses/{expense_id}/approve` | S5-08 | 200 OK | 401, 403, 404, 409 |
 | `POST /expenses/{expense_id}/reject` | S5-08 | 200 OK | 401, 403, 404, 409, 422 |
 | `POST /uploads/receipts` | S4-03 | 201 Created | 401, 403, 422 |
-| `POST /uploads/receipts/read` | S4-03 | 200 OK | 401, 403, 404 |
+| `POST /uploads/receipts/confirm` | S4-03 | 200 OK | 401, 403, 404, 422, 503 |
+| `POST /uploads/receipts/read` | S4-03 | 200 OK | 401, 403, 404, 503 |
 | `GET /analytics/dashboard?from=AAAA-MM&to=AAAA-MM` | S6-06 | 200 OK | 401, 403, 422 |
 
 ## Abrir viagem — `POST /trips` (S4-02)
 
-Cria a viagem com status `aberta`; tenant_id e user_id vêm do token.
+Cria a viagem com status `aberta`; tenant_id e user_id vêm do token. O
+`idempotency_key` é opcional e deve ser um UUID gerado uma vez pelo app: a mesma
+chave com os mesmos dados devolve a viagem original com `200 OK` e
+`Idempotency-Replayed: true`; com dados diferentes, devolve `409`.
 
 Requisição:
 
 ```json
 {
+  "idempotency_key": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "origin_city": "Brasília",
   "start_date": "2026-10-20"
 }

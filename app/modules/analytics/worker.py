@@ -6,9 +6,9 @@ from typing import Any, Callable
 from uuid import UUID
 
 from celery.schedules import crontab
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.db.session import create_rls_sync_engine
 from app.infrastructure.settings import get_settings
 from app.modules.analytics.service import compute_and_save_forecasts_sync
 from app.modules.ocr.worker import celery_app
@@ -25,9 +25,8 @@ def set_forecast_session_factory(factory: Callable[[], Session] | None) -> None:
 def _get_sync_session_factory() -> Callable[[], Session]:
     if _custom_session_factory is not None:
         return _custom_session_factory
-    settings = get_settings()
-    sync_url = settings.sync_database_url
-    engine = create_engine(sync_url, hide_parameters=True, pool_pre_ping=True)
+    # Credencial restrita (CREDLY_APP_DATABASE_URL) e hooks de RLS; o service troca o tenant a cada empresa.
+    engine = create_rls_sync_engine(get_settings(), hide_parameters=True)
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 

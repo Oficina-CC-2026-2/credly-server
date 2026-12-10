@@ -1,3 +1,4 @@
+import secrets
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -9,10 +10,14 @@ from httpx import ASGITransport, AsyncClient
 
 from app.db.postgres.models import (
     Expense,
+    Trip,
 )
 from app.modules.expenses.service import ExpenseRegistrationService, RegisterExpenseInput
 from app.infrastructure.settings import Settings
 from app.main import create_app
+
+# Segredo descartável: gerado a cada execução, nunca versionado.
+TEST_JWT_SECRET = secrets.token_urlsafe(48)
 
 
 @pytest.mark.anyio
@@ -49,10 +54,23 @@ def test_idempotency_migration_and_constraint_exist() -> None:
     assert "idempotency_key" in migration
 
 
+def test_trip_idempotency_constraint_matches_the_round_two_migration() -> None:
+    """`POST /trips` (ver tests/test_trip_create_idempotency.py): o modelo e a migração concordam."""
+    constraints = {constraint.name: constraint for constraint in Trip.__table__.constraints}
+    declared = constraints["uq_trip_tenant_user_idempotency"]
+    assert [column.name for column in declared.columns] == ["tenant_id", "user_id", "idempotency_key"]
+    assert Trip.__table__.c.idempotency_key.nullable is True
+    migration = Path(
+        "alembic/versions/v3c7e1a9d5b2_round2_trip_idempotency_and_rls_hardening.py"
+    ).read_text(encoding="utf-8")
+    assert "uq_trip_tenant_user_idempotency" in migration
+    assert '"idempotency_key"' in migration
+
+
 @pytest.mark.anyio
 async def test_expo_web_origin_can_call_the_private_api() -> None:
     app = create_app(Settings(
-        jwt_secret="s4-17-test-secret-with-at-least-32-bytes",
+        jwt_secret=TEST_JWT_SECRET,
         database_url=None,
         _env_file=None,
     ))
@@ -79,12 +97,12 @@ async def test_expo_web_alternate_local_port_is_allowed_only_in_development() ->
         "Access-Control-Request-Headers": "content-type",
     }
     development = create_app(Settings(
-        jwt_secret="s4-17-test-secret-with-at-least-32-bytes",
+        jwt_secret=TEST_JWT_SECRET,
         database_url=None,
         _env_file=None,
     ))
     production = create_app(Settings(
-        jwt_secret="s4-17-test-secret-with-at-least-32-bytes",
+        jwt_secret=TEST_JWT_SECRET,
         database_url=None,
         environment="production",
         _env_file=None,

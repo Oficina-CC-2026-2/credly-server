@@ -1,0 +1,24 @@
+# Achados do gitleaks já revisados no histórico (commit:arquivo:regra:linha): exemplos, fixtures
+# e placeholders. Segredo novo não entra aqui: remova do código e rotacione.
+# Todos os achados abaixo estão só em commits antigos (o working tree está limpo: gitleaks
+# detect --no-git não acusa nada); o histórico não é reescrito, então as entradas continuam valendo.
+
+# JWT_SECRET_KEY de exemplo de um commit antigo; já está em PUBLISHED_JWT_SECRETS (settings.py) e é recusado fora de development.
+17bd3a49c66d8f9b17ea58ede301e779ba8b3709:.env.example:generic-api-key:2
+
+# Chave de teste de um certificado localhost, usada só pelo servidor HTTPS dos testes da S5-11.
+4088e713b96104fb214bd2a4ade563b3f6ef025f:tests/fixtures/s5_11/localhost-key.pem:private-key:1
+
+# jwt_secret sintético dos testes (prefixo s4-17-).
+292c2be1f65878005e9eec0c5982760358d969a5:tests/test_s4_17_offline_idempotency.py:generic-api-key:55
+292c2be1f65878005e9eec0c5982760358d969a5:tests/test_s4_17_offline_idempotency.py:generic-api-key:82
+292c2be1f65878005e9eec0c5982760358d969a5:tests/test_s4_17_offline_idempotency.py:generic-api-key:87
+
+# Cabeçalho de JWT truncado usado como exemplo de resposta na documentação da API.
+be66650b9d510f6aa2887609887c5b2521afb912:app/presentation/http/auth.py:generic-api-key:24
+be66650b9d510f6aa2887609887c5b2521afb912:app/presentation/http/auth.py:generic-api-key:25
+be66650b9d510f6aa2887609887c5b2521afb912:app/presentation/http/auth.py:generic-api-key:38
+be66650b9d510f6aa2887609887c5b2521afb912:app/presentation/http/auth.py:generic-api-key:46
+
+# JWT_SECRET_KEY de exemplo (placeholder) em um commit antigo do README.
+7011c677ed4703cebfb895600b9166e5951fe8f1:README.md:generic-api-key:112

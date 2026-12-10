@@ -1,6 +1,7 @@
 name: Deploy homologação (S6-07)
 
 # Manual: Actions > "Deploy homologação (S6-07)" > Run workflow.
+# Ordem: tests (pytest + ruff) -> images (tag sha-<commit>) -> deploy desse mesmo sha.
 # Guia, secrets e variáveis: docs/homologacao.md
 on:
   workflow_dispatch:
@@ -22,7 +23,60 @@ env:
   IMAGE_PREFIX: ghcr.io/oficina-cc-2026-2
 
 jobs:
+  tests:
+    name: Pytest e lint
+    runs-on: ubuntu-latest
+    # A suíte inteira com bancos reais, como no security_tests.yml: PostgreSQL migrado e com seed,
+    # MongoDB e Redis. Sem S503_REAL_DATABASES os testes de RLS (login, usuários, convites,
+    # redefinição de senha como api_user) e de isolamento por tenant no Mongo são pulados.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: credly
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: credly
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    env:
+      # Dono do schema (migrations, seed e dados dos testes) e papel da aplicação (api_user, sem
+      # BYPASSRLS), como no compose: o `alembic upgrade head` define a senha do api_user.
+      CREDLY_DATABASE_URL: postgresql+asyncpg://credly:test-password@localhost:5433/credly
+      CREDLY_APP_DATABASE_URL: postgresql+asyncpg://api_user:app-test-password@localhost:5433/credly
+      CREDLY_MONGO_URL: mongodb://localhost:27017
+      CREDLY_MONGO_DB: credly_homolog_tests
+      CREDLY_REDIS_URL: redis://localhost:6379/0
+      S503_REAL_DATABASES: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Migrations e seed de teste
+        run: |
+          uv run --no-sync alembic upgrade head
+          uv run --no-sync python -m app.db.seed
+      - name: Pytest
+        run: uv run --no-sync pytest -q
+      - name: Ruff
+        run: uv run --no-sync ruff check .
+
   images:
+    needs: tests
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -31,6 +85,8 @@ jobs:
             dockerfile: Dockerfile
           - name: credly-minio
             dockerfile: docker/minio/Dockerfile
+          - name: credly-backup
+            dockerfile: docker/backup/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -39,16 +95,18 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Só a tag imutável sha-<commit>: o deploy e o rollback apontam para o commit exato.
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: .
           file: ${{ matrix.dockerfile }}
           push: true
-          tags: |
-            ${{ env.IMAGE_PREFIX }}/${{ matrix.name }}:homolog
-            ${{ env.IMAGE_PREFIX }}/${{ matrix.name }}:sha-${{ github.sha }}
+          tags: ${{ env.IMAGE_PREFIX }}/${{ matrix.name }}:sha-${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - name: Registrar o digest publicado
+        run: echo "${{ env.IMAGE_PREFIX }}/${{ matrix.name }}:sha-${{ github.sha }} -> ${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
     needs: images
@@ -77,6 +135,9 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | ssh -i ~/.ssh/id_deploy "$SSH_TARGET" \
             "docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
           ssh -i ~/.ssh/id_deploy "$SSH_TARGET" "cd '$DEPLOY_PATH' && \
+            export CREDLY_API_IMAGE='${{ env.IMAGE_PREFIX }}/credly-server:sha-${{ github.sha }}' \
+                   CREDLY_MINIO_IMAGE='${{ env.IMAGE_PREFIX }}/credly-minio:sha-${{ github.sha }}' \
+                   CREDLY_BACKUP_IMAGE='${{ env.IMAGE_PREFIX }}/credly-backup:sha-${{ github.sha }}' && \
             docker compose -f docker-compose.homolog.yml --env-file .env.homolog pull && \
             docker compose -f docker-compose.homolog.yml --env-file .env.homolog up -d --no-build --remove-orphans --wait; \
             status=\$?; docker logout ghcr.io; exit \$status"

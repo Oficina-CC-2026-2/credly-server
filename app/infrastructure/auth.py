@@ -1,5 +1,5 @@
 import asyncio
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -18,6 +18,8 @@ class SqlAlchemyUserRepository:
     ) -> AuthUser | None:
         try:
             async with self.sessions() as session:
+                if session.get_bind().dialect.name == "postgresql":
+                    return await self._find_by_email_rls(session, email, tenant_cnpj)
                 query = select(User).outerjoin(Tenant).where(func.lower(func.trim(User.email)) == email, (User.tenant_id.is_(None)) | (Tenant.status != 'suspenso'))
                 if tenant_cnpj is not None:
                     query = query.where(Tenant.cnpj == tenant_cnpj)
@@ -32,6 +34,25 @@ class SqlAlchemyUserRepository:
                                 token_version=user.token_version or 0)
         except (SQLAlchemyError, OSError, TimeoutError):
             raise AuthUnavailable() from None
+
+    @staticmethod
+    async def _find_by_email_rls(session, email: str, tenant_cnpj: str | None) -> AuthUser | None:
+        """Login acontece antes de haver tenant: a policy RLS de `"user"` não devolveria nada.
+
+        Em PostgreSQL a consulta passa por `credly_auth_find_login`, função SECURITY DEFINER que
+        devolve só as colunas do login (migração u9f4a7c1d2e8). Mesma regra da consulta ORM acima.
+        """
+        rows = (await session.execute(
+            text("SELECT id, tenant_id, role, is_active, hashed_password, token_version "
+                 "FROM public.credly_auth_find_login(:email, :cnpj)"),
+            {"email": email, "cnpj": tenant_cnpj},
+        )).all()
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        return AuthUser(id=row.id, tenant_id=row.tenant_id, role=row.role,
+                        is_active=row.is_active, password_hash=row.hashed_password,
+                        token_version=row.token_version or 0)
 
 
 class Argon2PasswordVerifier:

@@ -28,6 +28,8 @@ from app.main import create_app
 from app.presentation.http.dependencies import get_current_user
 from app.presentation.http.sprint3 import session as sprint3_session
 from app.presentation.http.trips import session as trips_session
+from fake_receipt_storage import FakeReceiptStorage
+from receipt_ownership_support import owned_key
 
 
 TENANT_A = UUID("1a111111-1111-1111-1111-111111111111")
@@ -95,6 +97,7 @@ async def setup_test_db():
 
 def make_client(session_factory, current_user: AuthenticatedUser):
     app = create_app()
+    app.state.receipt_storage = FakeReceiptStorage()
 
     async def get_user_override():
         return current_user
@@ -180,7 +183,7 @@ async def test_s4_04_create_expenses_and_policy_evaluation():
     food_cat = "3a000000-0000-0000-0000-000000000001"
 
     # 1. Despesa dentro da política com nota fiscal
-    key1 = f"{TENANT_A}/receipts/rec1.jpg"
+    key1 = owned_key(client_user1._transport.app, USER_COLAB_1)
     resp_exp1 = await client_user1.post(
         f"/trips/{trip_id}/expenses",
         json={
@@ -199,7 +202,7 @@ async def test_s4_04_create_expenses_and_policy_evaluation():
     exp1_id = data1["id"]
 
     # 2. Despesa acima do limite de R$ 100,00 -> alerta
-    key2 = f"{TENANT_A}/receipts/rec2.jpg"
+    key2 = owned_key(client_user1._transport.app, USER_COLAB_1)
     resp_exp2 = await client_user1.post(
         f"/trips/{trip_id}/expenses",
         json={

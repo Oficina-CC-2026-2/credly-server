@@ -121,7 +121,7 @@ def test_parana_page_with_one_decimal_unit_price_and_slash_code_is_read() -> Non
         ),
     )
     assert invoice.issued_at == datetime(2024, 5, 10, 12, 30, tzinfo=BRASILIA_TIME)
-    assert http_client.requested_urls[0].startswith("http://www.fazenda.pr.gov.br/nfce/qrcode?p=")
+    assert http_client.requested_urls[0].startswith("https://www.fazenda.pr.gov.br/nfce/qrcode?p=")
 
 
 def test_santa_catarina_page_with_whole_unit_prices_is_read() -> None:

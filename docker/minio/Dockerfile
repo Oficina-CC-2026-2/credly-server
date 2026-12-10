@@ -14,14 +14,18 @@ RUN go install github.com/minio/minio@${MINIO_VERSION} \
 
 FROM alpine:3.22
 
+# uid 100 e gid 101 são os que o Alpine já atribuía a `minio`; fixados porque o docker-compose.homolog.yml
+# (user: "100:101") e o serviço volume-init acertam o dono do volume de dados com esses números.
 RUN apk add --no-cache ca-certificates \
-    && addgroup -S minio \
-    && adduser -S -G minio minio \
+    && addgroup -S -g 101 minio \
+    && adduser -S -u 100 -G minio minio \
     && mkdir -p /data \
     && chown minio:minio /data
 
 COPY --from=builder /out/minio /usr/local/bin/minio
 COPY --from=builder /out/mc /usr/local/bin/mc
+# Usado só pelo serviço minio-init da homologação (bucket + usuários de serviço).
+COPY --chmod=0555 docker/minio/init.sh /usr/local/bin/credly-minio-init
 
 USER minio
 VOLUME ["/data"]

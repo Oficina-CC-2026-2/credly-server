@@ -7,18 +7,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.session import async_session_factory, engine as tenant_engine
 from app.core.middleware.tenant_context import super_admin_context, tenant_context
 from app.db.postgres.models import Tenant, User
+from credly_test_support.tenant_lookup import seed_tenant_ids
 
 def test_s1_07_all_rls_criteria():
     """Agrupa os testes de RLS num único loop asyncio."""
     async def run_tests():
         tenant_context.set(None)
-        async with async_session_factory() as session:
-            result = await session.execute(
-                select(Tenant.id, Tenant.cnpj).where(
-                    Tenant.cnpj.in_(("11111111111111", "22222222222222"))
-                )
-            )
-            tenant_ids = {cnpj: str(tenant_id) for tenant_id, cnpj in result}
+        # `tenant` tem RLS: o seed é achado pelo caminho explícito de super admin.
+        tenant_ids = await seed_tenant_ids("11111111111111", "22222222222222")
 
         assert tenant_ids.keys() >= {"11111111111111", "22222222222222"}, (
             "Execute o seed antes dos testes de RLS."

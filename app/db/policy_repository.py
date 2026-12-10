@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
+from app.domain.clock import today_sao_paulo
 from app.db.postgres.models import (
     ExpenseCategory,
     PolicyRule,
@@ -149,13 +150,13 @@ class PolicyRepository:
     ) -> tuple[ReimbursementPolicy, dict[UUID, PolicyRule]]:
         values = dict(changes)
         effective_from = values.pop(
-            "vigente_desde", max(date.today(), policy.vigente_desde)
+            "vigente_desde", max(today_sao_paulo(), policy.vigente_desde)
         )
         values.pop("versao", None)
         values.pop("ativa", None)
         if effective_from < policy.vigente_desde:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "vigente_desde não pode ser anterior à versão vigente",
             )
 
@@ -271,7 +272,7 @@ class PolicyRepository:
         values = self._normalize_rule(values)
         if await self.get_category_name(values["category_id"], tenant_id) is None:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "Categoria não pertence ao tenant",
             )
         if policy.ativa:
@@ -303,7 +304,7 @@ class PolicyRepository:
             and await self.get_category_name(values["category_id"], tenant_id) is None
         ):
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "Categoria não pertence ao tenant",
             )
         if policy.ativa:

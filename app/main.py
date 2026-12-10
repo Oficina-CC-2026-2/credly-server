@@ -6,12 +6,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.infrastructure.settings import Settings, get_settings, is_public_jwt_secret
 from app.application.auth import Login
 from app.application.tokens import AuthenticateToken
-from app.application.session import GetMe, Logout, RefreshSession
+from app.application.session import (
+    REFRESH_CONSUMED, REFRESH_GRACE, REFRESH_REUSED, REFRESH_REVOKED, GetMe, Logout,
+    RefreshSession, RotationResult,
+)
 from app.infrastructure.tokens import TokenService
 from app.infrastructure.auth import Argon2PasswordVerifier, SqlAlchemyUserRepository
 from app.infrastructure.rate_limit import LoginRateLimiter
@@ -23,22 +26,33 @@ from app.presentation.http.password_reset import router as password_reset_router
 from app.presentation.http.policies import router as policies_router
 from app.presentation.http.invites import router as invites_router
 from app.presentation.http.users import router as users_router
+from app.presentation.http.privacy import router as privacy_router
 from app.presentation.http.routes import create_system_router
 from app.presentation.http.sprint3 import tenants, categories, onboarding
 from app.presentation.http.uploads import router as uploads_router
 from app.presentation.http.trips import router as trips_router
 from app.presentation.http.notifications import router as notifications_router
+from app.presentation.http.payments import router as payments_router
 from app.presentation.http.analytics import router as analytics_router
 from app.presentation.http.super_admin_dashboard import router as super_admin_dashboard_router
 from app.core.object_storage import S3ReceiptStorage
 from app.core.middleware.security_headers import SecurityHeadersMiddleware
+from app.db.session import create_rls_engine
 from app.infrastructure.health import DependencyHealth
+from app.infrastructure.field_encryption import cipher_from_settings
+from app.infrastructure.observability import (
+    ObservabilityMiddleware,
+    configure_structured_logging,
+    init_sentry,
+    install_metrics_endpoint,
+)
 
 class _DevSqliteRateLimiter(LoginRateLimiter):
     """Fallback em memória apenas para desenvolvimento local com SQLite sem Redis."""
 
-    def __init__(self, redis: Redis, attempts: int = 5, window_seconds: int = 900) -> None:
-        super().__init__(redis, attempts=attempts, window_seconds=window_seconds)
+    def __init__(self, redis: Redis, attempts: int = 5, window_seconds: int = 900,
+                 **account_options) -> None:
+        super().__init__(redis, attempts=attempts, window_seconds=window_seconds, **account_options)
         self._redis_offline = False
 
     async def transition(self, ip: str, event: str = "check") -> int:
@@ -63,6 +77,15 @@ class _DevSqliteRateLimiter(LoginRateLimiter):
             self._redis_offline = True
             return 0
 
+    async def transition_account(self, account: str, event: str = "check") -> int:
+        if self._redis_offline:
+            return 0
+        try:
+            return await super().transition_account(account, event)
+        except Exception:
+            self._redis_offline = True
+            return 0
+
 
 class _DevSqliteTokenDenylist(RedisTokenDenylist):
     """Fallback em memória apenas para desenvolvimento local com SQLite sem Redis."""
@@ -70,6 +93,7 @@ class _DevSqliteTokenDenylist(RedisTokenDenylist):
     def __init__(self, redis: Redis) -> None:
         super().__init__(redis)
         self._local_revoked: set[str] = set()
+        self._local_sessions: set[str] = set()
         self._redis_offline = False
 
     async def revoke(self, jti: str, ttl_seconds: int) -> None:
@@ -88,6 +112,58 @@ class _DevSqliteTokenDenylist(RedisTokenDenylist):
             return False
         try:
             return await super().is_revoked(jti)
+        except Exception:
+            self._redis_offline = True
+            return False
+
+    async def rotate(
+        self, jti: str, session_id: str, ttl_seconds: int, session_ttl_seconds: int,
+        access_token: str, refresh_token: str, grace_seconds: int,
+    ) -> RotationResult:
+        if session_id in self._local_sessions:
+            return RotationResult(REFRESH_REVOKED)
+        if not self._redis_offline:
+            try:
+                result = await super().rotate(
+                    jti, session_id, ttl_seconds, session_ttl_seconds,
+                    access_token, refresh_token, grace_seconds,
+                )
+            except Exception:
+                self._redis_offline = True
+            else:
+                if result.outcome == REFRESH_CONSUMED:
+                    self._local_revoked.add(jti)
+                elif result.outcome != REFRESH_GRACE:
+                    self._local_sessions.add(session_id)
+                return result
+        # Sem Redis (só neste fallback de desenvolvimento): rotação estrita em memória.
+        if jti in self._local_revoked:
+            self._local_sessions.add(session_id)
+            return RotationResult(REFRESH_REUSED)
+        self._local_revoked.add(jti)
+        return RotationResult(REFRESH_CONSUMED)
+
+    async def revoke_session(
+        self, jti: str, session_id: str, ttl_seconds: int, session_ttl_seconds: int,
+    ) -> None:
+        self._local_revoked.add(jti)
+        self._local_sessions.add(session_id)
+        if self._redis_offline:
+            return
+        try:
+            await super().revoke_session(
+                jti, session_id, ttl_seconds, session_ttl_seconds,
+            )
+        except Exception:
+            self._redis_offline = True
+
+    async def is_session_revoked(self, session_id: str) -> bool:
+        if session_id in self._local_sessions:
+            return True
+        if self._redis_offline:
+            return False
+        try:
+            return await super().is_session_revoked(session_id)
         except Exception:
             self._redis_offline = True
             return False
@@ -132,6 +208,10 @@ OPENAPI_TAGS = [
         "description": "Gestão de colaboradores da empresa: convite, importação por CSV, edição, desativação e anonimização de titulares desligados (LGPD).",
     },
     {
+        "name": "Privacidade (LGPD)",
+        "description": "Direitos do titular: exportação em JSON de todos os dados pessoais do próprio usuário (ou, a pedido dele, pelo admin do tenant), com auditoria.",
+    },
+    {
         "name": "Convites",
         "description": "Emissão, reenvio e aceite de convites do primeiro Admin de cada empresa.",
     },
@@ -150,6 +230,10 @@ OPENAPI_TAGS = [
     {
         "name": "Notificações",
         "description": "Notificações internas do usuário: listagem, marcação como lida e leitura em massa.",
+    },
+    {
+        "name": "Pagamentos e contabilidade",
+        "description": "Lotes de reembolso, liquidação pelo financeiro, situação de pagamento por viagem e exportação contábil.",
     },
     {
         "name": "Dashboard Super Admin",
@@ -181,6 +265,13 @@ Todas as operações pertencem estritamente à empresa do usuário logado via **
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the HTTP application and connect its concrete dependencies."""
     app_settings = settings or get_settings()
+    configure_structured_logging("api", app_settings.log_level)
+    init_sentry(
+        dsn=app_settings.sentry_dsn,
+        environment=app_settings.environment,
+        release=app_settings.app_version,
+        traces_sample_rate=app_settings.sentry_traces_sample_rate,
+    )
     if app_settings.jwt_secret is not None and is_public_jwt_secret(
         app_settings.jwt_secret.get_secret_value()
     ):  # Settings já recusa isso fora de development; aqui só avisa no ambiente local
@@ -190,21 +281,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
+        # LGPD: em production a API não sobe sem as chaves de cifra de CPF, telefone e chave PIX.
+        cipher_from_settings(app_settings)
         engine = None
         is_dev_sqlite = (
             app_settings.environment == "development"
-            and "sqlite" in app_settings.async_database_url
+            and "sqlite" in app_settings.runtime_async_database_url
         )
         redis = Redis.from_url(app_settings.redis_url.get_secret_value(),
                                socket_connect_timeout=1 if is_dev_sqlite else 2,
                                socket_timeout=1 if is_dev_sqlite else 2)
+        account_limits = {
+            "account_attempts": app_settings.login_account_attempts,
+            "account_window_seconds": app_settings.login_account_window_seconds,
+            "account_backoff_seconds": app_settings.login_account_backoff_seconds,
+            "account_max_backoff_seconds": app_settings.login_account_max_backoff_seconds,
+        }
         application.state.login_limiter = (
-            _DevSqliteRateLimiter(redis) if is_dev_sqlite else LoginRateLimiter(redis)
+            _DevSqliteRateLimiter(redis, **account_limits) if is_dev_sqlite
+            else LoginRateLimiter(redis, **account_limits)
         )
         application.state.password_reset_limiter = application.state.login_limiter
-        if app_settings.database_url:
-            engine = create_async_engine(app_settings.database_url.get_secret_value(),
-                                         hide_parameters=True, pool_pre_ping=True)
+        if app_settings.database_url or app_settings.uses_app_database_role:
+            if app_settings.environment == "production" and not app_settings.uses_app_database_role:
+                raise RuntimeError(
+                    "Em production a aplicação precisa de CREDLY_APP_DATABASE_URL (papel api_user, sem "
+                    "superusuário e sem BYPASSRLS); CREDLY_DATABASE_URL é só para migração e seed."
+                )
+            # Toda sessão da API passa pelo RLS: credencial restrita + hooks de tenant no checkout
+            # (app.db.session). Login, convite e redefinição de senha, que acontecem antes de haver
+            # tenant, consultam por funções SECURITY DEFINER estreitas (migração u9f4a7c1d2e8).
+            engine = create_rls_engine(app_settings, hide_parameters=True)
             application.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
         application.state.login_use_case = build_login(
             app_settings, application.state.sessions, application.state.login_limiter,
@@ -218,13 +325,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if app_settings.jwt_secret is not None else None
         )
         denylist = _DevSqliteTokenDenylist(redis) if is_dev_sqlite else RedisTokenDenylist(redis)
+        application.state.token_denylist = denylist
         application.state.refresh_use_case = (
             RefreshSession(token_service, denylist,
-                           SqlAlchemyUserSessionRepository(application.state.sessions))
+                           SqlAlchemyUserSessionRepository(application.state.sessions),
+                           app_settings.refresh_token_ttl_seconds,
+                           app_settings.auth_refresh_reuse_grace_seconds)
             if token_service and application.state.sessions else None
         )
         application.state.logout_use_case = (
-            Logout(token_service, denylist) if token_service else None
+            Logout(token_service, denylist, app_settings.refresh_token_ttl_seconds)
+            if token_service else None
         )
         application.state.get_me_use_case = (
             GetMe(SqlAlchemyUserByIdRepository(application.state.sessions))
@@ -266,9 +377,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
-        expose_headers=["Idempotency-Replayed"],
+        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
+        expose_headers=["Idempotency-Replayed", "X-Request-ID"],
     )
+    application.add_middleware(ObservabilityMiddleware)
     application.state.authenticate_token = (
         AuthenticateToken(TokenService(app_settings.jwt_secret.get_secret_value(),
                                       app_settings.jwt_issuer, app_settings.jwt_audience,
@@ -282,6 +394,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.password_reset_limiter = None
     application.state.refresh_use_case = None
     application.state.logout_use_case = None
+    application.state.token_denylist = None
     application.state.get_me_use_case = None
     application.state.receipt_storage = S3ReceiptStorage(
         endpoint=app_settings.object_storage_endpoint,
@@ -293,6 +406,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         expires_in=app_settings.receipt_url_ttl_seconds,
         max_size_bytes=app_settings.receipt_max_size_bytes,
     )
+
+    install_metrics_endpoint(application, app_settings.metrics_token, app_settings.redis_url)
 
     @application.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
@@ -308,12 +423,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(policies_router)
     application.include_router(invites_router)
     application.include_router(users_router)
+    application.include_router(privacy_router)
     application.include_router(tenants)
     application.include_router(categories)
     application.include_router(onboarding)
     application.include_router(uploads_router)
     application.include_router(trips_router)
     application.include_router(notifications_router)
+    application.include_router(payments_router)
     application.include_router(analytics_router)
     application.include_router(super_admin_dashboard_router)
     return application

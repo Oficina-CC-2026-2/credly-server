@@ -1,6 +1,6 @@
 import httpx
 
-from app.application.use_cases.ocr_extraction import TransientLLMError
+from app.application.use_cases.ocr_extraction import TransientLLMError, wrap_untrusted_ocr_text
 from app.infrastructure.settings import Settings
 
 
@@ -38,8 +38,10 @@ class OpenAICompatibleLLMProvider:
             "model": self.model_name,
             "temperature": 0,
             "messages": [
+                # As regras ficam só no papel de sistema. O texto da nota (não confiável) vai
+                # no papel de usuário, entre marcas que o prompt do sistema manda tratar como dado.
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": sanitized_ocr_text},
+                {"role": "user", "content": wrap_untrusted_ocr_text(sanitized_ocr_text)},
             ],
         }
         if self.use_response_format:

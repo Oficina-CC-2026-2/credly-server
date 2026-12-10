@@ -1,4 +1,6 @@
 """HS256 implementation; only this adapter knows PyJWT."""
+import hashlib
+import hmac
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -16,7 +18,10 @@ from app.domain.auth import AuthUser
 
 ACCESS_TOKEN_SECONDS = 300
 REFRESH_TOKEN_SECONDS = 604800
-ROLES = frozenset({"colaborador", "gestor", "financeiro", "admin", "super_admin"})
+# Os mesmos papéis do enum do banco (`UserRole`). Não existe papel "gestor": na interface e nos
+# documentos "gestor" é o `admin`, que aprova e rejeita viagens. Um token com `role: gestor` não
+# corresponde a nenhum usuário possível, então é recusado em vez de aceito e negado rota a rota.
+ROLES = frozenset({"colaborador", "financeiro", "admin", "super_admin"})
 REQUIRED_CLAIMS = ("sub", "tenant_id", "role", "type", "iat", "exp")
 
 
@@ -51,28 +56,51 @@ class TokenService:
             except ValueError:
                 raise TokenClaimsError("Invalid identity UUID") from None
 
-    def _create(self, user: AuthUser, kind: str, lifetime: int) -> str:
+    def _create(self, user: AuthUser, kind: str, lifetime: int, session_id: str | None = None,
+                remember_me: bool = False) -> str:
         now = int(datetime.now(timezone.utc).timestamp())
+        session_id = session_id or str(uuid4())
         claims = {
             "sub": str(user.id),
             "tenant_id": str(user.tenant_id) if user.tenant_id is not None else None,
             "role": user.role, "type": kind, "iat": now, "exp": now + lifetime,
             "iss": self.issuer, "aud": self.audience, "jti": str(uuid4()),
-            "tv": user.token_version,
+            # `sid` liga os access e refresh tokens de um mesmo login: revogar a sessão
+            # (logout, reuso de refresh) derruba todos eles de uma vez.
+            "tv": user.token_version, "sid": session_id,
         }
+        if remember_me:
+            # "Manter-me conectado" do painel: acompanha a cadeia de refresh tokens para que a
+            # rotação continue gravando o cookie persistente em vez de um cookie de sessão.
+            claims["rm"] = True
         self._validate_identity(claims)
         return jwt.encode(claims, self._secret, algorithm="HS256")
 
-    def create_access_token(self, user: AuthUser) -> str:
-        return self._create(user, "access", self.access_token_seconds)
+    def create_access_token(self, user: AuthUser, session_id: str | None = None) -> str:
+        return self._create(user, "access", self.access_token_seconds, session_id)
 
-    def create_refresh_token(self, user: AuthUser) -> str:
-        return self._create(user, "refresh", self.refresh_token_seconds)
+    def create_refresh_token(self, user: AuthUser, session_id: str | None = None,
+                             remember_me: bool = False) -> str:
+        return self._create(user, "refresh", self.refresh_token_seconds, session_id, remember_me)
 
-    def issue(self, user: AuthUser) -> Tokens:
-        return Tokens(access_token=self.create_access_token(user),
-                      refresh_token=self.create_refresh_token(user),
-                      expires_in=self.access_token_seconds)
+    def issue(self, user: AuthUser, remember_me: bool = False) -> Tokens:
+        session_id = str(uuid4())
+        return Tokens(access_token=self.create_access_token(user, session_id),
+                      refresh_token=self.create_refresh_token(user, session_id, remember_me),
+                      expires_in=self.access_token_seconds,
+                      session_id=session_id, remember_me=remember_me,
+                      csrf_token=self.csrf_token(session_id))
+
+    def csrf_token(self, session_id: str) -> str:
+        """Token CSRF do painel: HMAC da sessão, sem estado no servidor.
+
+        Só quem recebeu a resposta de login/refresh (ou leu o cookie legível da própria
+        origem) o conhece; um site de outra origem não consegue calculá-lo nem forçar o
+        navegador a enviá-lo no cabeçalho X-CSRF-Token.
+        """
+        return hmac.new(
+            self._secret.encode(), b"credly-csrf:" + session_id.encode(), hashlib.sha256,
+        ).hexdigest()
 
     def decode_token(self, token: str, *, expected_type: str = "access") -> dict[str, Any]:
         if expected_type not in ("access", "refresh"):
@@ -118,4 +146,14 @@ class TokenService:
             raise TokenClaimsError("Invalid token lifetime")
         if "tv" in claims and (type(claims["tv"]) is not int or claims["tv"] < 0):
             raise TokenClaimsError("Invalid token version")
+        if "rm" in claims and type(claims["rm"]) is not bool:
+            raise TokenClaimsError("Invalid remember_me")
+        for claim in ("jti", "sid"):
+            if claim in claims:
+                if not isinstance(claims[claim], str):
+                    raise TokenClaimsError(f"Invalid {claim}")
+                try:
+                    UUID(claims[claim])
+                except ValueError:
+                    raise TokenClaimsError(f"Invalid {claim}") from None
         return claims

@@ -8,10 +8,11 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 from uuid import UUID, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from app.domain.clock import today_sao_paulo
 from app.db.postgres.models import (
     CategorySpendForecast,
     Expense,
@@ -123,7 +124,7 @@ def _resolve_reference_month(
     if expense_dates:
         latest = max(expense_dates)
         return date(latest.year, latest.month, 1)
-    today = date.today()
+    today = today_sao_paulo()
     return date(today.year, today.month, 1)
 
 
@@ -226,6 +227,18 @@ async def compute_and_save_forecasts_for_tenant(
     return saved_forecasts
 
 
+def _scope_session_to_tenant(session: Session, tenant_id: UUID) -> None:
+    """PostgreSQL/RLS: o job percorre todas as empresas numa transação, então troca o tenant de cada uma.
+
+    O flush antes da troca grava as linhas da empresa anterior ainda sob o tenant dela.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        session.flush()
+        session.execute(
+            text("SELECT set_config('app.current_tenant', :tenant, true)"), {"tenant": str(tenant_id)},
+        )
+
+
 def compute_and_save_forecasts_sync(
     session: Session,
     tenant_id: UUID | None = None,
@@ -248,6 +261,7 @@ def compute_and_save_forecasts_sync(
     now = datetime.now(timezone.utc)
 
     for t_id in tenant_ids:
+        _scope_session_to_tenant(session, t_id)
         categories = session.scalars(
             select(ExpenseCategory)
             .where(

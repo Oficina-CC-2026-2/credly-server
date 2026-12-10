@@ -1,3 +1,8 @@
+"""Rotas sintéticas só para os testes de RBAC (S1-05).
+
+Ficam em tests/ de propósito: a aplicação nunca as registra. Os testes as incluem
+em instâncias próprias do FastAPI, então elas não existem na API nem no OpenAPI.
+"""
 from fastapi import APIRouter, Depends
 from typing import Dict, Any
 

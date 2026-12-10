@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 from app.core.object_storage import ReceiptStorageError, S3ReceiptStorage
 from app.core.security import hash_password
+from app.domain.clock import today_sao_paulo
 from app.db.postgres.models import (
     Expense,
     ExpenseCategory,
@@ -465,7 +466,7 @@ async def _politica_do_banco(session: AsyncSession, policy_id: UUID) -> PolicyIn
 
 async def aplicar(engine: AsyncEngine, *, referencia: date | None = None, resetar: bool = False,
                   senha: str = SENHA_PADRAO, agora: datetime | None = None) -> dict[str, list[dict]]:
-    referencia = referencia or date.today()
+    referencia = referencia or today_sao_paulo()
     agora = agora or datetime.now(timezone.utc)
     inicio = _add_meses(referencia.replace(day=1), -MESES)
 
@@ -665,7 +666,7 @@ async def _main(argv: list[str] | None = None) -> None:
     p.add_argument("--referencia", type=date.fromisoformat,
                    help="data de referência AAAA-MM-DD (padrão: hoje); gera os 6 meses anteriores")
     a = p.parse_args(argv)
-    referencia = a.referencia or date.today()
+    referencia = a.referencia or today_sao_paulo()
 
     if a.dry_run:
         dados = gerar(referencia, {t.id: regras_padrao(t.id) for t in TENANTS}, datetime.now(timezone.utc))

@@ -24,13 +24,15 @@ from app.db.postgres.models import (
 )
 from app.db.session import async_session_factory
 from app.db.session import engine as tenant_engine
-from app.domain.auth import AuthUser
+from app.domain.auth import AuthenticatedUser, AuthUser
 from app.domain.entities.ocr_validation import CategoryOption, OcrStatus
 from app.infrastructure.settings import get_settings
 from app.infrastructure.tokens import TokenService
 from app.main import create_app
 from app.modules.expenses.ocr import ReceiptOcrResult, persist_extracted_receipt_ocr, persist_receipt_ocr
 from app.presentation.http.trips import receipt_ocr_collection, session
+from fake_receipt_storage import FakeReceiptStorage
+from receipt_ownership_support import owned_key
 
 
 @pytest.fixture
@@ -186,6 +188,7 @@ def client(case, role=None, user_id=None, tenant_id=None, *, session_factory=Non
     secret = "synthetic-test-secret-used-only-by-s5-03"
     settings = get_settings().model_copy(update={"jwt_secret": SecretStr(secret)})
     app = create_app(settings)
+    app.state.receipt_storage = FakeReceiptStorage()
     # Estes tokens usam atores sintéticos (ids e papéis que não existem no banco), então a
     # conferência do usuário no banco fica de fora; ela é testada em test_session_revocation.py.
     app.state.sessions = None
@@ -381,8 +384,9 @@ async def test_retry_after_postgres_rollback_preserves_first_result_and_manual_e
 @pytest.mark.anyio
 async def test_replaced_receipt_hides_old_extraction_and_ignores_old_result(case):
     assert await persist(case) == "persisted"
-    new_key = f"{case.tenant}/receipts/replacement.jpg"
     async with client(case, "colaborador") as http:
+        new_key = owned_key(http._transport.app, AuthenticatedUser(
+            id=case.owner, tenant_id=case.tenant, role="colaborador"))
         response = await http.patch(f"/expenses/{case.expense}", json={"object_key": new_key})
         assert response.status_code == 200
         response = await http.get(f"/expenses/{case.expense}/ocr")
@@ -413,7 +417,7 @@ async def persist_s502_extraction(case, *, typed_amount=None, threshold=0.85):
     provider = SimpleNamespace(model_name="fixture", extract_json=lambda prompt, sanitized_text: llm_result)
     settings = get_settings().model_copy(update={"ocr_confidence_threshold": threshold})
     extraction = ExtractReceiptOcrUseCase(provider).execute(
-        raw_ocr_text="Nota de teste CPF 000.000.000-00",
+        raw_ocr_text="Nota de teste\nCNPJ 45.997.418/0001-53\nEMISSAO 07/11/2026\nTOTAL R$ 80,99\nCPF 000.000.000-00",
         available_categories=[CategoryOption(id=str(case.candidate_category), name="Extraída")],
         typed_amount=typed_amount,
     )
@@ -478,7 +482,10 @@ async def test_s504_corrects_and_audits_without_changing_extraction(case, role):
         url = f"/expenses/{case.expense}/ocr"
         response = await http.patch(url, json=correction_payload(case))
         assert response.status_code == 200
-        assert response.json()["status"] == "validado"
+        # Correção do colaborador não valida sozinha; a do admin (que decide) confirma direto.
+        assert response.json()["status"] == (
+            "validado" if role == "admin" else "revisao_aprovador"
+        )
         assert response.json()["policy_status"] == "conforme"
         assert response.json()["policy_reasons"] == []
         assert (await http.patch(url, json=correction_payload(case))).status_code == 409

@@ -7,6 +7,7 @@ from app.application.auth import AuthUnavailable
 from app.application.tokens import AuthenticateToken, TokenError
 from app.domain.auth import AuthenticatedUser
 from app.infrastructure.session import SqlAlchemyUserSessionRepository
+from app.infrastructure.observability import bind_identity
 
 bearer_scheme = HTTPBearer(
     auto_error=False,
@@ -34,6 +35,16 @@ async def get_current_user(
         user = authenticate.execute(credentials.credentials)
     except TokenError:
         raise HTTPException(401, "Token inválido ou expirado", headers={"WWW-Authenticate": "Bearer"}) from None
+    bind_identity(user.id, user.tenant_id, request.scope)
+    denylist = getattr(request.app.state, "token_denylist", None)
+    if denylist is not None and user.session_id is not None:
+        try:
+            if await denylist.is_session_revoked(user.session_id):
+                raise HTTPException(
+                    401, "Sessão inválida ou expirada", headers={"WWW-Authenticate": "Bearer"}
+                )
+        except AuthUnavailable:
+            raise HTTPException(503, "Autenticação indisponível") from None
     sessions = request.app.state.sessions
     if sessions is not None:
         try:

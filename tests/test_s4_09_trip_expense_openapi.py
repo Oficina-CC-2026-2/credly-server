@@ -24,7 +24,7 @@ CONTRACT_SCHEMAS = (
 
 # operação → (método, caminho, status de sucesso, códigos de erro obrigatórios)
 ROUTES = {
-    "create_trip": ("post", "/trips", 201, {401, 403, 422}),
+    "create_trip": ("post", "/trips", 201, {401, 403, 409, 422}),
     "list_trips": ("get", "/trips", 200, {401, 403, 422}),
     "get_trip": ("get", "/trips/{trip_id}", 200, {401, 403, 404}),
     "close_trip": ("patch", "/trips/{trip_id}/close", 200, {401, 403, 404, 409, 422}),
@@ -170,3 +170,53 @@ def test_expense_response_exposes_ocr_status_at_root_for_mobile_app():
         {**example, "ocr_status": None, "receipt": None}
     )
     assert without_receipt.ocr_status is None
+
+
+def test_openapi_declares_every_expense_ocr_and_payment_status_as_enums():
+    """O cliente gera unions fechadas, inclusive para `revisao_aprovador`."""
+    schemas = create_app(Settings(
+        jwt_secret="test-only-signing-key-with-at-least-32-bytes",
+        _env_file=None,
+    )).openapi()["components"]["schemas"]
+
+    assert schemas["ExpenseStatus"]["enum"] == [
+        "registrada", "processando", "validado", "revisar", "revisao_aprovador",
+        "aprovada", "rejeitada",
+    ]
+    assert schemas["ReceiptOcrStatus"]["enum"] == [
+        "pendente", "processando", "concluido", "falhou", "erro",
+    ]
+    assert schemas["PaymentStatus"]["enum"] == ["pendente", "em_lote", "paga", "falhou"]
+    assert schemas["ExpenseResponse"]["properties"]["status"]["$ref"].endswith("/ExpenseStatus")
+    assert schemas["ExpenseOcrResponse"]["properties"]["status"]["$ref"].endswith("/ExpenseStatus")
+
+
+def test_create_trip_documents_the_idempotency_contract_for_the_offline_app():
+    operation = contract_app().openapi()["paths"]["/trips"]["post"]
+
+    replay = operation["responses"]["200"]
+    assert replay["content"]["application/json"]["schema"]["$ref"].endswith("/TripResponse")
+    assert replay["headers"]["Idempotency-Replayed"]["schema"]["enum"] == ["true"]
+    assert operation["responses"]["201"]
+    conflict = operation["responses"]["409"]["content"]["application/json"]
+    assert conflict["example"] == {"detail": "Chave de idempotência já usada com outros dados"}
+    for promise in ("idempotency_key", "Idempotency-Replayed", "`201`", "`200`", "`409`", "`422`",
+                    "docs/idempotencia-offline.md"):
+        assert promise in operation["description"], promise
+
+    field = contract.TripCreate.model_json_schema()["properties"]["idempotency_key"]
+    assert {"type": "string", "format": "uuid"} in field["anyOf"]
+    assert "reutilizado em toda repetição" in field["description"]
+    assert "idempotency_key" in contract.TripCreate.model_config["json_schema_extra"]["examples"][0]
+    assert "idempotency_key" not in contract.TripCreate.model_json_schema()["required"]
+
+
+def test_receipt_upload_documents_that_the_object_key_belongs_to_the_collaborator():
+    schema = create_app(Settings(
+        jwt_secret="test-only-signing-key-with-at-least-32-bytes",
+        _env_file=None,
+    )).openapi()
+    upload = schema["paths"]["/uploads/receipts"]["post"]
+    assert "pertence ao colaborador" in upload["description"]
+    assert "por colaborador" in schema["components"]["schemas"]["ReceiptUploadRequest"][
+        "properties"]["idempotency_key"]["description"]

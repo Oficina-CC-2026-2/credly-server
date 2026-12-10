@@ -1,3 +1,8 @@
+"""Rotas sintéticas só para os testes de isolamento multi-tenant (S1-06/S1-08).
+
+Ficam em tests/ de propósito: a aplicação nunca as registra. Os testes as incluem
+em instâncias próprias do FastAPI, então elas não existem na API nem no OpenAPI.
+"""
 from typing import AsyncGenerator
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +35,7 @@ class UserRepository(BaseRepository[User]):
     pass
 
 
-class TestUserResponse(BaseModel):
+class ProbeUserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
@@ -41,11 +46,11 @@ class TestUserResponse(BaseModel):
     is_active: bool
 
 
-class TestUserListResponse(BaseModel):
+class ProbeUserListResponse(BaseModel):
     tenant_id_injetado_via_token: str | None
-    users: list[TestUserResponse]
+    users: list[ProbeUserResponse]
 
-@router.get("/users", response_model=TestUserListResponse)
+@router.get("/users", response_model=ProbeUserListResponse)
 async def list_users_from_tenant(session: AsyncSession = Depends(get_db_session_mock)):
     """
     CRITÉRIO DE ACEITE: Query de entidade multi-tenant sem filtro manual já vem filtrada pelo tenant do token
@@ -57,7 +62,7 @@ async def list_users_from_tenant(session: AsyncSession = Depends(get_db_session_
     return {"tenant_id_injetado_via_token": repo._get_tenant_from_context(), "users": users}
 
 
-@router.get("/users/{user_id}", response_model=TestUserResponse)
+@router.get("/users/{user_id}", response_model=ProbeUserResponse)
 async def get_user_by_id(user_id: str, session: AsyncSession = Depends(get_db_session_mock)):
     """
     CRITÉRIO DE ACEITE: Buscar por ID um registro de outro tenant devolve 404 (anti IDOR)

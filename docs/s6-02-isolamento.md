@@ -27,36 +27,23 @@ O grafo de migrations tinha três heads, impedindo `alembic upgrade head`. A mig
 
 ## Execução
 
-Use apenas bancos efêmeros, com configurações explícitas para PostgreSQL, MongoDB e Redis. Aplique as migrations e o seed.
+Use apenas bancos efêmeros, com configurações explícitas para PostgreSQL, MongoDB e Redis. A aplicação conecta como `api_user` (`CREDLY_APP_DATABASE_URL`); o dono (`CREDLY_DATABASE_URL`) só aplica as migrations, roda o seed e cria os dados dos cenários. O `alembic upgrade head` define a senha do `api_user` a partir da URL da aplicação.
 
 ```bash
+docker run -d --name credly-rls-pg -p 127.0.0.1:55432:5432 -e POSTGRES_USER=credly \
+  -e POSTGRES_PASSWORD=owner-test -e POSTGRES_DB=credly postgres:16-alpine
+docker run -d --name credly-rls-mongo -p 127.0.0.1:55417:27017 mongo:7-jammy
+docker run -d --name credly-rls-redis -p 127.0.0.1:55379:6379 redis:7-alpine
+
+export CREDLY_DATABASE_URL='postgresql+asyncpg://credly:owner-test@127.0.0.1:55432/credly'
+export CREDLY_APP_DATABASE_URL='postgresql+asyncpg://api_user:app-test@127.0.0.1:55432/credly'
+export CREDLY_MONGO_URL='mongodb://127.0.0.1:55417' CREDLY_REDIS_URL='redis://127.0.0.1:55379/0'
+export S503_REAL_DATABASES=1
+
 uv sync --locked
 uv run --no-sync alembic upgrade head
 uv run --no-sync python -m app.db.seed
-S503_REAL_DATABASES=1 uv run --no-sync pytest -q tests/test_s6_02_endpoint_isolation.py
+uv run --no-sync pytest -q tests/test_s6_02_endpoint_isolation.py tests/test_rls_postgres_real.py
 ```
 
-Sem a opção de bancos reais, os quatro cenários novos são pulados. Isso não equivale a isolamento verificado. A execução local final dos quatro cenários passou com PostgreSQL 16, MongoDB 7 e Redis 7. O teste de migration e a suíte nova juntos passaram em cinco testes.
-
-## CI pendente
-
-A credencial OAuth disponível recusou a publicação de workflows na Onda 2 por ausência do escopo workflow. O patch `docs/s6-02-ci.patch` contém o job com os serviços reais e o gatilho para esta base, pronto para ser aplicado por uma credencial autorizada.
-
-```bash
-git apply docs/s6-02-ci.patch
-```
-
-Depois de publicar o workflow, confira o job e registre seu link antes de considerar cumprido o critério “testes rodam no CI”. A suíte existente só dispara para main/develop e não sobe MongoDB.
-
-## Limites
-
-O teste usa transporte ASGI em processo, com autenticação JWT real e consultas reais nos dois bancos. Não usa navegador, aparelho ou dados de cliente. O pipeline real do worker e a homologação funcional permanecem entregas separadas.
-
-## Resultados finais
-
-- Instalação reproduzível com lockfile corrigido passou.
-- Upgrade das migrations e seed de teste passaram.
-- Seleção prevista no job, com S1-08 e S6-02: **21 testes passaram**.
-- Regressão completa: **474 passaram e 2 falharam**. As falhas são dos testes existentes em `tests/test_s6_07_seed_password.py`, que esperam a recusa de senha fraca em produção. O código de seed da base não faz essa recusa. Nenhum arquivo de seed foi alterado nesta tarefa. A correção deve ser alinhada com a S6-07.
-- `git diff --check` e `git apply --check docs/s6-02-ci.patch` passaram.
-- Execução da S6-02 em CI permanece pendente de credencial com permissão para publicar workflows. Não foi declarado aceite completo da história.
+Sem a opção de bancos reais, os quatro cenários desta página e os de `tests/test_rls_postgres_real.py` (login, usuários, convites e redefinição de senha como `api_user`) são pulados. Isso não equivale a isolamento verificado. `tests/test_rls_all_sessions.py` roda sempre e não precisa de banco: falha se algum engine for criado fora de `app/db/session.py` ou se uma rota registrada alcançar uma sessão sem RLS.

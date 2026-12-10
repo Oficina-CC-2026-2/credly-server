@@ -22,6 +22,7 @@ from app.infrastructure.settings import Settings
 from app.main import create_app
 from app.presentation.http.dependencies import get_current_user
 from app.presentation.http.trips import session as trips_session
+from receipt_flow_support import build_flow
 
 TENANT = UUID("bc715849-43e7-4ffd-9a02-f1d886be6567")
 OTHER_TENANT = UUID("74377a81-dd68-4f36-b2ef-09bbe9db260a")
@@ -133,7 +134,7 @@ def test_upload_refuses_foreign_keys_bad_types_and_oversized_bodies(urlopen):
 def test_upload_failures_raise_without_leaking_url_or_key(urlopen, outcome):
     urlopen.outcome = outcome
     with pytest.raises(ReceiptStorageError) as exc:
-        storage().upload_receipt(TENANT, KEY, b"jpeg")
+        storage().upload_receipt(TENANT, KEY, b"\xff\xd8\xff-jpeg")
     assert KEY not in str(exc.value) and "X-Amz" not in str(exc.value)
 
 
@@ -172,36 +173,45 @@ def test_exists_maps_head_status(urlopen):
 
 # ---- POST /uploads/receipts/read -------------------------------------------------------------
 
-def _read_client(monkeypatch, *, exists: bool | Exception):
+async def _read_client(monkeypatch, *, exists: bool | Exception):
+    """App com um comprovante de KEY vinculado ao próprio colaborador que lê."""
     def receipt_exists(self, tenant_id, object_key, timeout=5.0):
         if isinstance(exists, Exception):
             raise exists
         return exists
 
     monkeypatch.setattr(S3ReceiptStorage, "receipt_exists", receipt_exists)
-    app = create_app(Settings(jwt_secret=SECRET, database_url=None, _env_file=None))
-
-    async def collaborator():
-        return AuthenticatedUser(id=uuid4(), tenant_id=TENANT, role="colaborador")
-
-    app.dependency_overrides[get_current_user] = collaborator
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    flow = await build_flow(monkeypatch)
+    async with flow.sessions() as db:
+        receipt = await db.scalar(select(Receipt).where(Receipt.object_key == flow.owner_key))
+        receipt.object_key = KEY
+        await db.commit()
+    return flow
 
 
 @pytest.mark.anyio
 async def test_read_url_is_404_for_a_key_that_is_not_in_storage(monkeypatch):
-    async with _read_client(monkeypatch, exists=False) as client:
-        response = await client.post("/uploads/receipts/read", json={"object_key": KEY})
+    flow = await _read_client(monkeypatch, exists=False)
+    try:
+        response = await flow.client.post("/uploads/receipts/read", json={"object_key": KEY})
+    finally:
+        await flow.close()
     assert (response.status_code, response.json()["detail"]) == (404, "Nota não encontrada")
 
 
 @pytest.mark.anyio
 async def test_read_url_is_503_when_storage_is_down_and_200_when_object_exists(monkeypatch):
-    async with _read_client(monkeypatch, exists=ReceiptStorageError("down")) as client:
-        assert (await client.post(
+    flow = await _read_client(monkeypatch, exists=ReceiptStorageError("down"))
+    try:
+        assert (await flow.client.post(
             "/uploads/receipts/read", json={"object_key": KEY})).status_code == 503
-    async with _read_client(monkeypatch, exists=True) as client:
-        ok = await client.post("/uploads/receipts/read", json={"object_key": KEY})
+    finally:
+        await flow.close()
+    flow = await _read_client(monkeypatch, exists=True)
+    try:
+        ok = await flow.client.post("/uploads/receipts/read", json={"object_key": KEY})
+    finally:
+        await flow.close()
     assert ok.status_code == 200 and ok.json()["object_key"] == KEY
 
 

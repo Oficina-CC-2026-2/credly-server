@@ -42,9 +42,11 @@ uv sync --locked
 # 2. Subir a infraestrutura de apoio no Docker
 docker compose up -d db redis mongo minio minio-init
 
-# 3. Aplicar migrações e seed de demonstração
+# 3. Aplicar migrações e carregar os dados (os mesmos três passos do serviço `seed` do Compose)
 uv run --no-sync alembic upgrade head
+uv run --no-sync python -m app.db.seed
 uv run --no-sync python -m app.db.seed_demo
+uv run --no-sync python -m app.db.seed_notifications
 
 # 4. Iniciar a API com hot-reload
 uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
@@ -65,17 +67,17 @@ Com `CREDLY_ENVIRONMENT=production` (inclui a homologação), `app.db.seed` só 
 
 | Papel | E-mail | Empresa | Permissões |
 | :--- | :--- | :--- | :--- |
-| **Colaborador** | `colaborador@aurora.example.com` | Aurora Alimentos | Abre viagens, anexa notas e envia para aprovação |
-| **Gestor / Admin** | `admin@aurora.example.com` | Aurora Alimentos | Aprova/rejeita no Kanban, vê dashboard e previsão WMA e recalcula a previsão |
-| **Financeiro** | `financeiro1@aurora.example.com` | Aurora Alimentos | Somente leitura: consulta as viagens de toda a empresa e o dashboard. Não aprova, não rejeita e não recalcula a previsão; o produto não tem módulo de pagamentos |
-| **Admin Outro Tenant**| `admin@boreal.example.com` | Boreal Tecnologia | Teste de isolamento multi-tenant (RLS) |
+| **Colaborador** | `colaborador@aurora.example.com` | Aurora Engenharia (DEMO) | Abre viagens, anexa notas e envia para aprovação |
+| **Gestor / Admin** | `admin@aurora.example.com` | Aurora Engenharia (DEMO) | Aprova/rejeita no Kanban, vê dashboard e previsão WMA e recalcula a previsão |
+| **Financeiro** | `financeiro1@aurora.example.com` | Aurora Engenharia (DEMO) | Somente leitura: consulta as viagens de toda a empresa e o dashboard. Não aprova, não rejeita e não recalcula a previsão; o produto não tem módulo de pagamentos |
+| **Admin Outro Tenant**| `admin@boreal.example.com` | Boreal Consultoria (DEMO) | Teste de isolamento multi-tenant (RLS) |
 | **Super Admin** | `admin@credly.com` | Plataforma Global | Painel global de saúde e gerenciamento de tenants |
 
 ---
 
 ## 📚 Documentação Adicional para o Cliente
 - 📖 **[Guia Completo do Usuário (Colaborador e Gestor)](docs/GUIA_DO_USUARIO.md):** Passo a passo visual de como abrir viagens, usar o OCR, aprovar no Kanban e interpretar projeções preditivas.
-- 📋 **[Catálogo Completo dos 68 Endpoints Swagger](docs/SWAGGER_ENDPOINTS.md):** Referência de todas as rotas, acesso por papel, parâmetros, schemas e códigos de status HTTP.
+- 📋 **[Catálogo dos 87 Endpoints Swagger](docs/SWAGGER_ENDPOINTS.md):** Referência de todas as rotas, acesso por papel, parâmetros, schemas e códigos de status HTTP.
 
 ---
 
@@ -101,6 +103,8 @@ Com `CREDLY_ENVIRONMENT=production` (inclui a homologação), `app.db.seed` só 
 | SQLAlchemy 2 assíncrono + asyncpg | persistência |
 | PostgreSQL 16 | banco relacional e RLS |
 | Redis 7 | rate limit e denylist de refresh tokens |
+| MongoDB 7 | texto do OCR sanitizado, trilha de auditoria das decisões e notificações in-app |
+| Celery, Tesseract e OpenCV | worker do OCR das notas e agendamento (beat) das previsões |
 | MinIO | bucket privado e URLs S3 pré-assinadas para notas |
 | Argon2 | hash de senha |
 | PyJWT | emissão e validação HS256 |
@@ -115,36 +119,69 @@ O projeto segue a direção de dependências da Clean Architecture:
 ```text
 app/
 ├── domain/                 # entidades e regras sem frameworks
-│   └── auth.py
+│   ├── auth.py
+│   ├── cnpj.py
+│   ├── privacy.py          # mascaramento de CPF e dados pessoais
+│   ├── entities/
+│   └── nfce/
 ├── application/            # casos de uso, portas e erros
 │   ├── auth.py             # login
 │   ├── session.py          # refresh, logout e perfil
-│   └── tokens.py           # contrato e erros de token
+│   ├── tokens.py           # contrato e erros de token
+│   ├── users.py
+│   ├── invitations.py
+│   ├── password_reset.py
+│   ├── notifications.py
+│   ├── approval_audit.py
+│   ├── nfce/
+│   └── use_cases/
 ├── infrastructure/         # adaptadores externos
 │   ├── auth.py             # usuário no SQLAlchemy e Argon2
 │   ├── rate_limit.py       # contador atômico no Redis
 │   ├── session.py          # denylist e usuário por ID
 │   ├── settings.py         # configuração por ambiente
-│   └── tokens.py           # JWT HS256
-├── presentation/http/      # FastAPI, schemas e dependencies
+│   ├── tokens.py           # JWT HS256
+│   ├── health.py           # readiness: Postgres, MongoDB, Redis e MinIO
+│   ├── nfce/               # consulta de NFC-e na SEFAZ
+│   └── services/
+├── presentation/http/      # FastAPI, schemas e dependencies (um router por assunto)
 │   ├── auth.py
+│   ├── password_reset.py
 │   ├── dependencies.py
-│   ├── routes.py
-│   ├── test_s1_05_router.py
-│   └── test_s1_06_router.py
+│   ├── routes.py           # rotas de sistema
+│   ├── sprint3.py          # tenants, categorias e onboarding
+│   ├── users.py
+│   ├── invites.py
+│   ├── policies.py
+│   ├── trips.py
+│   ├── uploads.py
+│   ├── notifications.py
+│   ├── analytics.py
+│   └── super_admin_dashboard.py
 ├── core/
 │   ├── security.py         # API pública de segurança
-│   └── middleware/         # RBAC e contexto de tenant
+│   ├── object_storage.py   # MinIO/S3 e URLs pré-assinadas
+│   └── middleware/         # RBAC, contexto de tenant e cabeçalhos de segurança
+├── modules/                # regras de negócio por assunto
+│   ├── analytics/          # dashboard e previsão WMA
+│   ├── expenses/
+│   ├── ocr/                # worker Celery
+│   ├── policies/           # motor de políticas
+│   └── auth/               # imports públicos legados
 ├── db/
-│   ├── postgres/models.py  # Tenant, User e UserRole
+│   ├── postgres/models.py  # modelos SQLAlchemy
+│   ├── mongo/              # coleções do MongoDB
 │   ├── repository.py       # repositório com escopo de tenant
 │   ├── session.py          # pool e contexto RLS
-│   └── seed.py
+│   ├── seed.py             # Super Admin, Empresa A/B e histórico
+│   ├── seed_demo.py        # empresas de demonstração (DEMO)
+│   └── seed_notifications.py
 └── main.py                 # composition root
 ```
 
-`domain` e `application` não importam FastAPI, SQLAlchemy, Redis ou
-bibliotecas criptográficas. `app/main.py` monta as implementações concretas e
+Nada de teste mora em `app/`: as rotas sintéticas dos testes de RBAC e de
+multi-tenancy ficam em `tests/credly_test_support/`. `domain` e `application`
+não importam FastAPI, SQLAlchemy, Redis ou bibliotecas criptográficas. `app/main.py` monta as implementações concretas e
 expõe `app` para o Uvicorn. Os módulos `app/core/security.py`,
 `app/infrastructure/models.py` e `app/modules/auth/` preservam imports
 públicos usados nas primeiras issues.
@@ -182,11 +219,12 @@ python -c 'import secrets; print(secrets.token_urlsafe(48))'
 Cole o valor gerado em `JWT_SECRET_KEY`. O `.env.example` traz o placeholder `change-me-...`, que sobe só em `development` (com aviso no log); com `CREDLY_ENVIRONMENT=test` ou `production` a aplicação recusa iniciar com ele. O arquivo deve ficar assim:
 
 ```env
-JWT_SECRET_KEY=um-segredo-aleatorio-com-pelo-menos-32-bytes
+JWT_SECRET_KEY=<cole-aqui-o-segredo-gerado-acima>
 CREDLY_ENVIRONMENT=development
 CREDLY_ACCESS_TOKEN_TTL_SECONDS=300
 CREDLY_REFRESH_TOKEN_TTL_SECONDS=604800
 CREDLY_DATABASE_URL=postgresql+asyncpg://credly:credly@localhost:5433/credly
+CREDLY_APP_DATABASE_URL=postgresql+asyncpg://api_user:credly-app-dev@localhost:5433/credly
 CREDLY_REDIS_URL=redis://localhost:6379/0
 CREDLY_OBJECT_STORAGE_ENDPOINT=http://localhost:9000
 CREDLY_OBJECT_STORAGE_ACCESS_KEY=credly-minio
@@ -207,7 +245,9 @@ Nunca versione `.env` ou uma chave JWT real.
 | `CREDLY_ENVIRONMENT` | ambiente da aplicação e disponibilidade da documentação | `development` |
 | `CREDLY_ACCESS_TOKEN_TTL_SECONDS` | duração do access token | `300` |
 | `CREDLY_REFRESH_TOKEN_TTL_SECONDS` | duração do refresh token | `604800` |
-| `CREDLY_DATABASE_URL` | URL assíncrona completa do PostgreSQL | montada pelas variáveis abaixo |
+| `CREDLY_AUTH_REFRESH_REUSE_GRACE_SECONDS` | janela em que o refresh imediatamente anterior ainda devolve o mesmo par já emitido (0 = rotação estrita, máx. 120) | `10` |
+| `CREDLY_DATABASE_URL` | URL do PostgreSQL com a credencial do **dono** do schema: só migrations (`alembic`) e seed | montada pelas variáveis abaixo |
+| `CREDLY_APP_DATABASE_URL` | URL do PostgreSQL com a credencial da **aplicação** (API, worker e beat): papel `api_user`, sem superusuário e sem BYPASSRLS. O `alembic upgrade head` define a senha dele a partir desta URL. Sem ela, só em `development`, a aplicação usa a credencial do dono com `SET ROLE api_user` (e avisa no log); com `CREDLY_ENVIRONMENT=production` ela se recusa a subir | vazio |
 | `CREDLY_REDIS_URL` | conexão Redis | `redis://localhost:6379/0` |
 | `CREDLY_OBJECT_STORAGE_ENDPOINT` | endereço público usado nas URLs pré-assinadas | `http://localhost:9000` |
 | `CREDLY_OBJECT_STORAGE_ACCESS_KEY` | access key S3/MinIO | `credly-minio` em desenvolvimento |
@@ -220,6 +260,20 @@ Nunca versione `.env` ou uma chave JWT real.
 | `CREDLY_POSTGRES_DB` | nome do banco | `credly` |
 | `CREDLY_POSTGRES_HOST` | host usado pelo processo local | `db` |
 | `CREDLY_POSTGRES_PORT` | porta usada pelo processo local | `5432` |
+| `CREDLY_MONGO_URL` | conexão MongoDB (OCR, auditoria e notificações) | `mongodb://localhost:27017` |
+| `CREDLY_MONGO_DB` | banco do MongoDB | `credly` |
+| `CREDLY_CORS_ALLOWED_ORIGINS` | origens do painel e do app, separadas por vírgula | `http://localhost:8081,http://127.0.0.1:8081` |
+| `CREDLY_FRONTEND_URL` | base do painel; o link de recuperação de senha é `<base>/redefinir-senha` | `http://localhost:5173` |
+| `CREDLY_SEED_PASSWORD` | senha dos usuários do seed (12+ caracteres e fora das senhas públicas em produção) | `123456` |
+| `CREDLY_ALLOW_DEMO_SEED` | libera `seed_demo` e `seed_notifications` com `CREDLY_ENVIRONMENT=production` (só homologação) | `False` |
+| `CREDLY_PII_ENCRYPTION_KEYS` | LGPD: chaveiro `id:chave,id:chave` (32 bytes em base64 url-safe) que cifra CPF, telefone e chave PIX; a primeira cifra, todas decifram | obrigatória em `production`; em `development`/`test`, chave pública de desenvolvimento |
+| `CREDLY_PII_BLIND_INDEX_KEY` | LGPD: chave do índice cego (HMAC) de CPF e chave PIX | obrigatória em `production` |
+| `CREDLY_RETENTION_ENABLED` | LGPD: liga a tarefa diária de expurgo por prazo (Celery Beat) | `False` (nada é apagado) |
+| `CREDLY_RETENTION_DRY_RUN` | LGPD: com `true` a tarefa só relata no log o que venceu | `True` |
+| `CREDLY_RETENTION_*_DAYS` | LGPD: prazos em dias por tipo de dado (`DEACTIVATED_USER`, `RECEIPT`, `EXPIRED_TOKEN`, `AUDIT`, `PRIVACY_AUDIT`, `NOTIFICATION`); `0` desliga o tipo | `365`, `1825`, `30`, `1825`, `1825`, `730` |
+
+Cifra de CPF, telefone e chave PIX, exportação do titular e expurgo por prazo: ver
+`docs/lgpd/S6-03-mapa-de-dados.md` (seção "Operação"), inclusive a troca de chave.
 
 O Compose sobrescreve host e porta para os nomes internos `db:5432` e
 `redis:6379`. No computador hospedeiro, o PostgreSQL fica em `localhost:5433`
@@ -248,7 +302,8 @@ A aplicação fica disponível em:
 ## Execução completa com Docker Compose
 
 > Ambiente de homologação (TLS, domínio público, deploy): veja
-> [`docs/homologacao.md`](docs/homologacao.md).
+> [`docs/homologacao.md`](docs/homologacao.md). Backup diário de Postgres, Mongo e MinIO, restauração e
+> teste de restauração: [`docs/backup-restauracao.md`](docs/backup-restauracao.md).
 
 Com o `.env` configurado:
 
@@ -289,8 +344,8 @@ Depois de aplicar as migrations e executar o seed:
 3. Envie:
    ```json
    {
-     "email": "--------@xxx",
-     "password": "xxxxxxx"
+     "email": "admin@empresaa.com",
+     "password": "123456"
    }
    ```
 4. Copie apenas o valor de `access_token` da resposta.
@@ -335,13 +390,23 @@ curl -X POST http://localhost:8000/uploads/receipts \
 ```
 
 O aplicativo envia o arquivo diretamente para `upload_url`, repetindo
-exatamente `Content-Type` e `Content-Length` de `required_headers`. Para exibir
-a nota, chama `POST /uploads/receipts/read` com `object_key` no corpo e recebe
-uma URL de leitura com a mesma expiração curta. A chave não fica no caminho ou
-na query string, evitando exposição em access logs. Uma chave de outro tenant
-retorna 404. O backend também rejeita nomes arbitrários: apenas chaves no
-formato emitido pelo próprio serviço (`{tenant_id}/receipts/{uuid}.jpg|png|pdf`)
-podem receber URL de leitura.
+exatamente `Content-Type` e `Content-Length` de `required_headers`. A URL
+pré-assinada só trava o tipo e o tamanho declarados; o conteúdo vem do cliente.
+Por isso o app chama `POST /uploads/receipts/confirm` (corpo: `object_key`) depois
+do `PUT` e antes de registrar a despesa: o servidor lê o arquivo, confere os magic
+bytes (JPEG, PNG ou PDF) contra o tipo declarado e, se não bater, apaga o objeto
+do armazenamento e responde 422. O worker de OCR faz a mesma conferência antes de
+ler qualquer nota, e o SHA-256 do arquivo (calculado no servidor) fica em
+`receipt.content_sha256`.
+
+Para exibir a nota, o app chama `POST /uploads/receipts/read` com `object_key` no
+corpo e recebe uma URL de leitura com a mesma expiração curta. O colaborador só lê
+as notas das próprias viagens; admin e financeiro do tenant leem as do tenant. Para
+quem não pode (nota de outro colaborador, de outro tenant, sem comprovante
+vinculado ou inexistente) a resposta é a mesma: 404. A chave não fica no caminho ou
+na query string, evitando exposição em access logs. O backend também rejeita nomes
+arbitrários: apenas chaves no formato emitido pelo próprio serviço
+(`{tenant_id}/receipts/{uuid}.jpg|png|pdf`) podem receber URL de leitura.
 
 O bucket `credly-receipts` é criado pelo serviço `minio-init` sem acesso
 anônimo. A API não devolve URL pública permanente, não recebe a imagem e não
@@ -358,12 +423,15 @@ O ambiente de desenvolvimento compila os binários oficiais `minio` e `mc` a
 partir dos módulos Go fixados em `docker/minio/Dockerfile`. A imagem local
 `credly-minio:local` evita depender de autenticação no Docker Hub ou Quay.
 
-### Despesa offline e idempotência
+### Viagem, despesa offline e idempotência
 
-O aplicativo envia `idempotency_key` em `POST /trips/{trip_id}/expenses`.
-A chave é única dentro do tenant: repetir a mesma operação devolve a despesa
-original com `200 OK` e `Idempotency-Replayed: true`, sem executar novamente a
-avaliação nem criar outra despesa. A primeira gravação responde `201 Created`.
+O aplicativo envia `idempotency_key` UUID em `POST /trips` e em
+`POST /trips/{trip_id}/expenses`. Na abertura da viagem a chave fica vinculada
+ao colaborador do tenant: repetir os mesmos dados devolve a viagem original com
+`200 OK` e `Idempotency-Replayed: true`; reutilizar a chave com outros dados
+responde `409`. Na despesa, a chave é única dentro do tenant e a repetição
+devolve a despesa original com o mesmo cabeçalho, sem reavaliar a política nem
+criar outra despesa. A primeira gravação de cada recurso responde `201 Created`.
 
 O upload aceita a mesma chave em `POST /uploads/receipts`. Repetições geram a
 mesma `object_key`, evitando arquivos órfãos quando a conexão cai depois do
@@ -374,6 +442,13 @@ tenant. A resposta da despesa contém o resultado real do motor de políticas.
 ### Processamento e Persistência de OCR
 
 O [contrato de persistência e leitura](docs/s5-03-ocr-persistence.md) documenta a integração com o worker, os estados e a consulta autenticada `GET /expenses/{expense_id}/ocr`.
+
+Como o worker lê a nota:
+
+- **Tesseract:** `--psm` configurável (`CREDLY_OCR_TESSERACT_PSM`, padrão 6; o padrão do Tesseract, 3, perdeu o total em 20 de 20 notas do seed). Se a leitura não achar um total com valor, tenta os modos de reserva (`CREDLY_OCR_TESSERACT_FALLBACK_PSMS`, padrão `11,3`).
+- **PDF:** texto embutido primeiro; sem ele, as páginas são rasterizadas e passam no OCR. Só as primeiras `CREDLY_OCR_PDF_MAX_PAGES` páginas (5) e arquivos até `CREDLY_OCR_PDF_MAX_BYTES` (10 MB); PDF corrompido ou grande demais vira `falhou` sem repetição.
+- **LLM sem inventar:** valor, CNPJ e data só são aceitos se aparecerem no texto do OCR; senão o campo fica vazio, com o alerta `valor_nao_encontrado_no_texto`, `cnpj_nao_encontrado_no_texto` ou `data_nao_encontrada_no_texto`, e a despesa vai para `revisar`. O CNPJ ainda precisa fechar o dígito verificador (senão fica vazio com `cnpj_invalido_digito_verificador`). A data é procurada nos formatos numéricos comuns (`08/11/2026`, `08-11-26`, `2026-11-08`); datas por extenso ("8 nov 2026") não são reconhecidas e caem em revisão manual. O texto da nota segue ao modelo como dado não confiável (entre marcas), a resposta é validada contra um esquema estrito (campos extras são descartados) e texto com instruções ao modelo gera `possivel_injecao_prompt` e revisão.
+- **Job perdido:** a tarefa `ocr.requeue_stalled_receipts` (Celery Beat, a cada `CREDLY_OCR_REQUEUE_INTERVAL_SECONDS`, 300) reenfileira notas `pendente`/`processando` paradas há mais de `CREDLY_OCR_REQUEUE_AFTER_MINUTES` (10), até `CREDLY_OCR_REQUEUE_MAX_ATTEMPTS` (3) vezes; depois a nota vira `falhou`. Exige o serviço `beat` no ar.
 
 ### Fluxo de Aprovação de Viagens e Despesas
 
@@ -433,15 +508,21 @@ registrada no log e não desfaz o envio nem a decisão.
 |---|---|---|---|
 | GET | `/` | não | status da API |
 | GET | `/health` | não | disponibilidade do processo |
+| GET | `/health/ready` | não | prontidão: confere Postgres, MongoDB, Redis e MinIO e responde `503` se algum falhar |
 
 ### Rotas de autenticação
 
 | Método | Rota | Autenticação | Resultado |
 |---|---|---|---|
-| POST | `/auth/login` | e-mail e senha | access e refresh tokens |
-| POST | `/auth/refresh` | refresh no body | novo access token |
-| POST | `/auth/logout` | refresh no body | 204 e revogação do refresh |
+| POST | `/auth/login` | e-mail e senha | access e refresh tokens (app) |
+| POST | `/auth/refresh` | refresh no body | novo par access + refresh (rotação) |
+| POST | `/auth/logout` | refresh no body | 204 e revogação da sessão |
+| POST | `/auth/browser/login` | e-mail e senha | access token; refresh em cookie httpOnly (painel) |
+| POST | `/auth/browser/refresh` | cookie + `X-CSRF-Token` | access token; cookie rotacionado (painel) |
+| DELETE | `/auth/browser/refresh` | cookie + `X-CSRF-Token` | 204, sessão revogada e cookies apagados (painel) |
 | GET | `/auth/me` | Bearer access token | perfil do usuário atual |
+| POST | `/auth/password/forgot` | e-mail no body | 202 com a mesma mensagem exista ou não a conta; o link chega por e-mail |
+| POST | `/auth/password/reset` | token e nova senha no body | 204 e senha redefinida; token inválido, expirado ou usado volta 400 |
 
 Os schemas, exemplos e respostas de erro estão publicados no Swagger.
 Em produção (`CREDLY_ENVIRONMENT=production`), `/docs`, `/redoc` e
@@ -491,16 +572,68 @@ curl -X POST http://localhost:8000/auth/logout \
   -d '{"refresh_token":"eyJ..."}'
 ```
 
-O logout é idempotente e retorna 204. Um refresh revogado passa a retornar 401.
-O access token permanece stateless até expirar; o TTL curto padrão de cinco
-minutos limita essa janela. A revogação imediata exigiria alterar o contrato de
-logout, que atualmente recebe apenas o refresh token.
+O logout é idempotente e retorna 204. Ele revoga a **sessão** inteira: o refresh
+token e os access tokens do mesmo login (claim `sid`) passam a retornar 401 na
+hora, não só depois dos cinco minutos de validade. Outros logins do mesmo
+usuário não são afetados. A checagem é um `EXISTS` no Redis por requisição
+autenticada; se o Redis cair, as rotas autenticadas respondem 503.
+
+O refresh token é de uso único: cada `POST /auth/refresh` devolve um novo par
+(`access_token` e `refresh_token`) e o token enviado deixa de valer. Reapresentar
+um refresh token já trocado indica cópia e revoga a sessão toda, inclusive o
+token mais novo, com uma exceção para a rede instável: se a resposta da troca se
+perdeu, repetir a chamada com o **mesmo** refresh token, até
+`CREDLY_AUTH_REFRESH_REUSE_GRACE_SECONDS` segundos depois da primeira (padrão 10),
+devolve exatamente o mesmo par já emitido, sem criar um terceiro. A tolerância
+vale só para o token imediatamente anterior e só enquanto o novo não foi usado:
+depois da janela, ou com um token mais antigo, reapresentar um refresh token já
+trocado derruba a sessão (401). Com a janela em 0 a rotação é estrita. Mesmo
+assim, quem chama deve guardar o `refresh_token` da resposta e serializar as
+renovações: a repetição é um socorro para resposta perdida, não um modo de
+renovar em paralelo.
+
+#### Login: bloqueio por IP e por conta
+
+O IP é bloqueado por 15 minutos após 5 falhas; um login bem-sucedido não zera
+esse contador (as falhas podem ter sido contra outras contas). Além disso, cada
+conta (e-mail + tenant, existente ou não) tem um contador próprio somando todos
+os IPs: a partir de `CREDLY_LOGIN_ACCOUNT_ATTEMPTS` falhas (10) a conta fica
+bloqueada por 30 s, dobrando a cada nova falha até 15 min. O bloqueio é
+consultado antes da senha, então nem a senha certa passa durante o backoff, e a
+resposta (429 com `Retry-After`) é a mesma para conta inexistente. Só a senha
+correta zera as falhas da conta. O limite por conta fica acima do por IP para
+que um único IP não consiga trancar a conta de outra pessoa sozinho.
+
+#### Painel: refresh token em cookie httpOnly
+
+O painel usa `/auth/browser/*` e nunca vê o refresh token: `login` e `refresh`
+gravam o cookie `credly_refresh` (httpOnly, `Secure`, `SameSite=Strict`, path
+restrito à rota de refresh, por padrão `/api/auth/browser/refresh`; ajuste com
+`CREDLY_AUTH_REFRESH_COOKIE_PATH` se a API não ficar atrás de `/api`). Com
+`remember_me` os cookies duram o TTL do refresh token, sem ele são cookies de
+sessão. O cookie legível `credly_csrf` traz um HMAC da sessão que o painel
+devolve no cabeçalho `X-CSRF-Token` em `POST` e `DELETE /auth/browser/refresh`;
+sem ele a resposta é 403 e o refresh token não é consumido. O painel e a API
+precisam ser same-origin (`/api` no mesmo host), pois `SameSite=Strict` e
+`allow_credentials=False` valem para esse arranjo.
+
+Se a resposta de `POST /auth/browser/refresh` se perder (a rede caiu depois de o
+servidor rotacionar), o navegador ainda tem o cookie antigo: repita a chamada
+com o mesmo cookie e o mesmo `X-CSRF-Token`, quantas vezes precisar, até
+`CREDLY_AUTH_REFRESH_REUSE_GRACE_SECONDS` segundos (padrão 10) depois da
+primeira. A resposta traz o mesmo `access_token` e reescreve os mesmos cookies já
+emitidos, sem criar um par novo; CSRF errado continua dando 403 e não consome
+nada. A tolerância vale só para o cookie imediatamente anterior e só enquanto o
+novo não foi usado. Depois da janela, ou com um cookie mais antigo, reusar um
+refresh token já trocado derruba a sessão inteira (401, cookies apagados) e o
+usuário precisa entrar de novo.
 
 ### Rotas de testes de segurança
 
-Os routers usados pelos testes de RBAC e multi-tenancy não são registrados pela
-aplicação normal. Os próprios testes os incluem em instâncias isoladas para validação;
-portanto, rotas sintéticas de teste não existem na API de produção nem no OpenAPI.
+Os routers usados pelos testes de RBAC e multi-tenancy ficam em
+`tests/credly_test_support/` e não são registrados pela aplicação. Os próprios testes
+os incluem em instâncias isoladas; portanto, rotas sintéticas de teste não existem
+em `app/`, na API de produção nem no OpenAPI.
 
 ## JWT e segurança
 
@@ -553,15 +686,20 @@ Após o limite, o Redis mantém o bloqueio temporário e a API responde 429 com
 herança implícita: uma rota que aceita somente `admin` também nega
 `super_admin`, a menos que ambos sejam declarados.
 
-O isolamento usa duas camadas:
+Os papéis são os do enum do banco: `colaborador`, `financeiro`, `admin` e
+`super_admin`. O "gestor" da interface e dos documentos é o `admin` (quem aprova
+e rejeita viagens); não existe papel `gestor`, e um token com `role: gestor` é
+recusado (401) na validação das claims.
+
+O isolamento usa quatro camadas:
 
 1. `set_tenant_context` extrai o `tenant_id` da identidade autenticada e o
    guarda em uma `ContextVar` durante a requisição.
 2. `BaseRepository` adiciona escopo de tenant, substitui `tenant_id` recebido
    pelo cliente e retorna 404 para IDs fora do escopo.
 3. O pool SQLAlchemy configura `app.current_tenant` no PostgreSQL.
-4. A policy RLS da tabela `user` aplica o mesmo limite no banco e o check-in
-   limpa contexto e role antes de devolver a conexão ao pool.
+4. As policies RLS das tabelas multi-tenant aplicam o mesmo limite no banco e o
+   check-in limpa contexto e role antes de devolver a conexão ao pool.
 
 Consultas globais devem usar um caminho explícito de super admin e registrar o
 motivo em auditoria. Tabelas multi-tenant devem possuir índices compostos
@@ -575,7 +713,8 @@ Modelos atuais:
 - `User`: UUID, tenant, nome, e-mail, hash de senha, role, CPF, telefone,
   departamento, gestor, chave Pix, estado ativo e data de criação.
 - `Trip`: tenant, colaborador, cidade de origem, período e status
-  (`aberta` ou `encerrada`);
+  (`aberta`, `aguardando_aprovacao`, `aprovada` ou `rejeitada`; `encerrada` é
+  legado e as migrations a convertem);
 - `Expense`: tenant, viagem, categoria, valor, data, status e resultado da
   avaliação de política;
 - `Receipt`: tenant, despesa, chave privada do objeto, estado do OCR e
@@ -655,9 +794,8 @@ uv run --no-sync alembic downgrade -1
 uv run --no-sync alembic history
 ```
 
-A cadeia canônica fica em `alembic/versions/`. O diretório legado
-`migrations/` permanece no repositório, mas `alembic.ini` aponta para
-`alembic`.
+A cadeia canônica fica em `alembic/versions/`, e `alembic.ini` aponta para
+`alembic`. As migrations usam RLS e outros recursos que só existem no PostgreSQL.
 
 ## Testes
 
@@ -788,7 +926,7 @@ O Credly foi concebido com arquitetura multi-tenant nativa. Além da validação
 
 ## Resumo Executivo das Funcionalidades Integradas
 
-A branch `Prototipo_Final` reúne e unifica todas as capacidades da plataforma em um release integrado, robusto e testado:
+A plataforma reúne as capacidades abaixo em um único release:
 
 ### 1. Inteligência Fiscal, Submissão e Governança
 - **Processamento de Comprovantes:** Processamento em fila de notas fiscais com persistência de status (`processando`, `validado`, `revisar`), metadados e rastreamento.
@@ -800,7 +938,7 @@ A branch `Prototipo_Final` reúne e unifica todas as capacidades da plataforma e
 - **Integração NFC-e:** Consulta direta à SEFAZ via QR Code com fallback para OCR.
 
 ### 2. Segurança, LGPD, Analytics e Predição
-- **Segurança de Uploads:** Validação real de tipo MIME via *magic bytes* no upload de recibos (suporte a JPEG `\xff\xd8\xff`, PNG `\x89PNG` e PDF `%PDF-`), sanitização contra *path traversal* e cabeçalhos de segurança HTTP.
+- **Segurança de Uploads:** Validação do tipo real do arquivo pelos *magic bytes* (JPEG `\xff\xd8\xff`, PNG `\x89PNG` e PDF `%PDF-`) em `POST /uploads/receipts/confirm` e antes do OCR, com remoção do arquivo recusado do armazenamento; leitura da nota restrita ao dono (colaborador) ou a admin/financeiro do tenant; SHA-256 do arquivo calculado no servidor; sanitização contra *path traversal* e cabeçalhos de segurança HTTP.
 - **Conformidade LGPD:** Mascaramento automático de CPF em logs e respostas de OCR, e endpoint de anonimização definitiva de colaboradores desligados (`POST /users/{id}/anonymize`).
 - **Base de Demonstração Realista:** Script `seed_demo.py` totalmente idempotente, gerando múltiplos tenants com usuários de todos os papéis, categorias de despesas, políticas de reembolso ativas e 6 meses de histórico de viagens.
 - **Dashboard Gerencial:** Visão consolidada de despesas por categoria e mês, fila de aprovação e tempo médio decorrido até a decisão do gestor.
@@ -809,29 +947,36 @@ A branch `Prototipo_Final` reúne e unifica todas as capacidades da plataforma e
 
 ---
 
-## Como Rodar o Backend na Branch `Prototipo_Final`
+## Rodando sem Docker, com SQLite
 
-### No Windows (PowerShell)
-```powershell
-cd C:\Users\credly-server
+Atalho só para desenvolvimento local: o seed cria as tabelas sozinho no SQLite
+(`create_all`), sem Alembic, porque as migrations do Alembic são do PostgreSQL. Com
+SQLite a API sobe e o login funciona, e o rate limit e a denylist caem para memória se
+o Redis estiver fora (só nesse modo). O SQLite **não** aplica RLS:
+o isolamento entre empresas fica só na camada da aplicação, então não use esse modo para
+validar isolamento (use o PostgreSQL, veja "Testes"). Fluxos que dependem de Redis,
+MongoDB e MinIO (notas, OCR, auditoria e notificações) e o `/health/ready` ficam
+indisponíveis sem esses serviços.
 
-# 1. (Opcional) Executar o seed de demonstração no banco SQLite
-$env:CREDLY_DATABASE_URL="sqlite+aiosqlite:///credly_dev.db"
-.\.venv\Scripts\python.exe -m app.db.seed
+### Linux / WSL (Bash)
 
-# 2. Iniciar o servidor HTTP FastAPI na porta 8000
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-### No Linux / WSL (Bash)
 ```bash
-cd /mnt/c/Users/credly-server
-
-# 1. Configurar variáveis e rodar seed
+# 1. Variáveis de ambiente (JWT_SECRET_KEY vem do .env; veja "Configuração")
 export CREDLY_DATABASE_URL="sqlite+aiosqlite:///credly_dev.db"
-python3 -m app.db.seed
 
-# 2. Iniciar o servidor
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+# 2. Criar as tabelas e carregar o seed base (Super Admin, Empresa A e Empresa B)
+uv run --no-sync python -m app.db.seed
+
+# 3. Iniciar o servidor
+uv run --no-sync uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
+
+### Windows (PowerShell)
+
+```powershell
+$env:CREDLY_DATABASE_URL="sqlite+aiosqlite:///credly_dev.db"
+uv run --no-sync python -m app.db.seed
+uv run --no-sync uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
 Acesse a documentação interativa Swagger em: **`http://127.0.0.1:8000/docs`**.

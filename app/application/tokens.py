@@ -63,4 +63,5 @@ class AuthenticateToken:
             role=claims["role"],
             # Tokens emitidos antes da coluna `token_version` não têm "tv": valem como 0.
             token_version=claims.get("tv", 0),
+            session_id=claims.get("sid"),
         )

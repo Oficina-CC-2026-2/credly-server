@@ -7,13 +7,13 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.request import Request
 
 import pytest
 
 from app.application.nfce import SefazUnavailableError
 from app.infrastructure.nfce.safe_http_client import SafeHttpClient, build_http_opener
+from credly_test_support.tls import tls_material
 
 Route = Callable[[BaseHTTPRequestHandler], None]
 
@@ -162,14 +162,9 @@ def test_declared_charset_is_used() -> None:
     assert response.text == "Emissão"
 
 
-FIXTURES = Path(__file__).parent / "fixtures" / "s5_11"
-TEST_CERTIFICATE = FIXTURES / "localhost-cert.pem"
-TEST_PRIVATE_KEY = FIXTURES / "localhost-key.pem"
-
-
 def tls_client(**options: object) -> SafeHttpClient:
     """Client that trusts the self-signed certificate of the local test server."""
-    context = ssl.create_default_context(cafile=str(TEST_CERTIFICATE))
+    context = ssl.create_default_context(cafile=str(tls_material()[0]))
     opener = build_http_opener(proxies={}, ssl_context=context)
     return SafeHttpClient(("127.0.0.1",), opener=opener, **options)
 
@@ -195,7 +190,7 @@ def trickling_server(
             return
         if tls:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            context.load_cert_chain(TEST_CERTIFICATE, TEST_PRIVATE_KEY)
+            context.load_cert_chain(*tls_material())
             try:
                 connection = context.wrap_socket(connection, server_side=True)
             except OSError:

@@ -8,7 +8,8 @@ from app.main import create_app
 from app.db.session import async_session_factory, engine as tenant_engine
 from app.db.postgres.models import Tenant, User
 from app.db.repository import BaseRepository
-from app.presentation.http.test_s1_06_router import router as tenant_test_router
+from credly_test_support.tenant_lookup import seed_tenant_ids
+from credly_test_support.tenant_router import router as tenant_test_router
 
 
 def test_unscoped_query_requires_reason_and_super_admin_context():
@@ -31,10 +32,8 @@ def test_s1_06_all_security_criteria():
     app.include_router(tenant_test_router)
 
     async def run_all_tests():
-        async with async_session_factory() as session:
-            tenant_a = await session.scalar(
-                select(Tenant.id).where(Tenant.cnpj == "11111111111111")
-            )
+        # `tenant` tem RLS: o seed é achado pelo caminho explícito de super admin.
+        tenant_a = (await seed_tenant_ids("11111111111111")).get("11111111111111")
         assert tenant_a is not None, "Execute o seed antes dos testes de isolamento."
 
         async def tenant_a_user():

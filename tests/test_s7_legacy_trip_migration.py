@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.db.postgres.models import Tenant, Trip, TripStatus, User, UserRole
 from app.infrastructure.settings import get_settings
+from credly_test_support.rls_pin import pin_scope
 
 MIGRATION = (
     Path(__file__).resolve().parents[1]
@@ -109,6 +110,7 @@ def test_legacy_trips_are_converted_idempotently_under_rls():
 
         def run_migration() -> None:
             session.execute(text("SET LOCAL ROLE api_user"))
+            pin_scope(session)  # escopo system, como o hook de checkout do Celery (v3c7e1a9d5b2)
             try:
                 with Operations.context(context):
                     migration.upgrade()

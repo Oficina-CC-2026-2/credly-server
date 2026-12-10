@@ -70,10 +70,13 @@ def test_expired_token_is_rejected(service, user, monkeypatch):
 def test_adulterated_signature_is_rejected(service, user):
     token = service.create_access_token(user)
     
-    # Modify the last character of the signature
+    # Troca o primeiro caractere da assinatura. O último não serve: num HS256 de
+    # 43 caracteres ele carrega só 4 bits úteis, e trocá-lo por "A"/"B" às vezes
+    # só mexe nos bits de preenchimento e decodifica para os mesmos bytes (~7% das
+    # execuções deixavam a assinatura válida e o teste falhava sem motivo).
     token_parts = token.split(".")
     sig = token_parts[2]
-    modified_sig = sig[:-1] + ("A" if sig[-1] != "A" else "B")
+    modified_sig = ("A" if sig[0] != "A" else "B") + sig[1:]
     adulterated_token = f"{token_parts[0]}.{token_parts[1]}.{modified_sig}"
     
     with pytest.raises(TokenSignatureError):
@@ -122,3 +125,24 @@ def test_super_admin_with_tenant_is_rejected(service):
         service.create_access_token(invalid_admin)
         
     assert "Super admin must have null tenant_id" in str(exc.value)
+
+
+def test_gestor_is_not_a_role(service, user):
+    """"gestor" é o `admin` na interface; não existe como papel (nem no enum do banco)."""
+    from app.db.postgres.models import UserRole
+    from app.infrastructure.tokens import ROLES
+
+    assert ROLES == {role.value for role in UserRole}
+    assert "gestor" not in ROLES
+
+    gestor = AuthUser(id=uuid4(), tenant_id=uuid4(), role="gestor", is_active=True, password_hash="hash")
+    with pytest.raises(TokenClaimsError, match="Invalid role"):
+        service.create_access_token(gestor)
+
+    # token com a assinatura certa (segredo conhecido) mas papel inexistente: recusado na leitura
+    claims = jwt.decode(service.create_access_token(user), SECRET, algorithms=["HS256"],
+                        audience="costly-api", issuer="costly")
+    claims["role"] = "gestor"
+    forged = jwt.encode(claims, SECRET, algorithm="HS256")
+    with pytest.raises(TokenClaimsError, match="Invalid role"):
+        service.decode_token(forged, expected_type="access")

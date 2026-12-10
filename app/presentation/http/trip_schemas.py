@@ -9,12 +9,14 @@ com o time mobile, por exemplo::
 """
 from datetime import date, datetime
 from decimal import Decimal
+from enum import Enum
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 from app.db.postgres.models import ReceiptOcrStatus, TripStatus
+from app.domain.cnpj import is_valid_cnpj, normalize_cnpj
 from app.modules.expenses.ocr import OcrExtraction
 from app.presentation.http.auth import ErrorResponse
 from app.presentation.http.money import Money
@@ -22,7 +24,41 @@ from app.presentation.http.money import Money
 
 City = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
 ObjectKey = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+
+
+def _issuer_cnpj_digits(value: Any) -> Any:
+    """Aceita com ou sem pontuação e guarda só os 14 dígitos, com o dígito verificador conferido."""
+    if isinstance(value, str):
+        digits = normalize_cnpj(value)
+        if not is_valid_cnpj(digits):
+            raise ValueError("CNPJ do emitente inválido (14 dígitos com dígito verificador correto)")
+        return digits
+    return value
+
+
+IssuerCnpj = Annotated[
+    str,
+    BeforeValidator(_issuer_cnpj_digits),
+    StringConstraints(pattern=r"^\d{14}$"),
+]
+ISSUER_CNPJ_DESCRIPTION = (
+    "CNPJ do emitente digitado (com ou sem pontuação; vai para a exportação contábil). Quando a "
+    "nota é lida e o CNPJ lido é outro, a despesa ganha o alerta `divergencia_cnpj` para o aprovador; "
+    "o digitado prevalece na exportação."
+)
 PolicyStatus = Literal["conforme", "alerta", "violacao"]
+
+
+class ExpenseStatus(str, Enum):
+    """Estados que a API realmente persiste e devolve para uma despesa."""
+
+    registrada = "registrada"
+    processando = "processando"
+    validado = "validado"
+    revisar = "revisar"
+    revisao_aprovador = "revisao_aprovador"
+    aprovada = "aprovada"
+    rejeitada = "rejeitada"
 
 TENANT_ID = "bc715849-43e7-4ffd-9a02-f1d886be6567"
 USER_ID = "00000000-0000-0000-0000-000000000201"
@@ -39,10 +75,18 @@ class TripCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{
         "origin_city": "Brasília",
         "start_date": "2026-10-20",
+        "idempotency_key": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
     }]})
 
     origin_city: City
     start_date: date
+    idempotency_key: UUID | None = Field(
+        default=None,
+        description="UUID gerado pelo app uma única vez por viagem pendente na fila offline e "
+        "reutilizado em toda repetição do envio. Repetir a mesma chave, com os mesmos dados, "
+        "devolve a viagem já criada (`200` + `Idempotency-Replayed: true`) em vez de abrir "
+        "outra; a mesma chave com outros dados é `409`. Sem a chave, cada `POST` cria uma viagem.",
+    )
 
 
 class DecidedBy(BaseModel):
@@ -161,6 +205,7 @@ class ExpenseCreate(BaseModel):
         default=None,
         description="Opcional (o app mobile envia). Se vier, precisa bater com a object_key.",
     )
+    issuer_cnpj: IssuerCnpj | None = Field(default=None, description=ISSUER_CNPJ_DESCRIPTION)
 
     @model_validator(mode="after")
     def receipt_flag_matches_object_key(self):
@@ -180,6 +225,7 @@ class ExpenseUpdate(BaseModel):
     amount: Money | None = None
     expense_date: date | None = None
     object_key: ObjectKey | None = None
+    issuer_cnpj: IssuerCnpj | None = Field(default=None, description=ISSUER_CNPJ_DESCRIPTION)
 
     @model_validator(mode="before")
     @classmethod
@@ -205,6 +251,92 @@ class ExpenseOcrCorrectionInput(BaseModel):
     amount: Money
     category_id: UUID
     expense_date: date
+    issuer_cnpj: IssuerCnpj | None = Field(
+        default=None,
+        description=ISSUER_CNPJ_DESCRIPTION + " Omitido: mantém o que a despesa já tem.",
+    )
+
+
+class ExpenseValues(BaseModel):
+    """Valores de uma despesa num instante (antes ou depois de uma correção)."""
+
+    amount: Decimal
+    category_id: UUID
+    category_name: str | None = None
+    expense_date: date
+
+
+class ExpenseCorrectionResponse(BaseModel):
+    """Uma correção manual: quem corrigiu, quando e os valores antes e depois."""
+
+    corrected_by: DecidedBy
+    corrected_at: datetime
+    before: ExpenseValues
+    after: ExpenseValues
+
+
+class RiskAlert(BaseModel):
+    """Sinal de risco para o aprovador. `code` é estável (o app escolhe ícone e cor por ele)."""
+
+    code: str
+    severity: Literal["bloqueante", "informativo"] = Field(
+        default="bloqueante",
+        description="`bloqueante`: exige decisão do aprovador por despesa e tira a viagem do lote "
+        "automático. `informativo`: só informa (ex.: `sem_comprovante`, quando a política não "
+        "exige nota para o valor).",
+    )
+    message: str = Field(description="Texto pronto, em português, para exibir ao aprovador.")
+    details: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Valores que geraram o alerta (`declared`/`read`) ou, nos alertas de "
+        "duplicidade, `matches`: as outras despesas (`expense_id`, `trip_id`, `amount` e "
+        "`expense_date` no momento da detecção).",
+    )
+
+
+class ExpenseOcrEvidence(BaseModel):
+    """O que a leitura da nota (OCR ou SEFAZ) encontrou, para comparar com o declarado."""
+
+    source: Literal["ocr", "sefaz"] | None = None
+    amount: Decimal | None = None
+    category_id: UUID | None = None
+    category_name: str | None = None
+    expense_date: date | None = None
+    issuer_cnpj: str | None = None
+    confidence: Decimal | None = None
+    nfce_access_key: str | None = None
+
+
+class ExpenseAntifraudResponse(BaseModel):
+    """Bloco antifraude da despesa. Só `admin` e `financeiro` o recebem; o colaborador vê `null`."""
+
+    requires_approver_review: bool = Field(
+        description="A despesa ainda não foi decidida e tem correção manual ou alerta de risco: "
+        "o aprovador precisa decidir por ela (aprovar ou rejeitar a despesa)."
+    )
+    risk_alerts: list[RiskAlert]
+    ocr: ExpenseOcrEvidence | None = Field(
+        description="Leitura da nota; `null` enquanto o OCR não terminou ou sem nota."
+    )
+    corrections: list[ExpenseCorrectionResponse] = Field(
+        description="Correções manuais, da mais antiga para a mais recente."
+    )
+
+
+class TripAntifraudSummary(BaseModel):
+    """Resumo dos sinais de risco das despesas da viagem."""
+
+    requires_approver_review: bool = Field(
+        description="Há despesa a decidir com correção manual ou alerta de risco."
+    )
+    expenses_to_review: int = Field(ge=0)
+    corrected_expenses: int = Field(ge=0)
+    risk_alert_count: int = Field(
+        ge=0, description="Alertas bloqueantes. Os informativos ficam em `informational_alert_count`."
+    )
+    informational_alert_count: int = Field(
+        default=0, ge=0, description="Alertas informativos (ex.: despesa sem comprovante não exigido)."
+    )
 
 
 class ExpenseResponse(BaseModel):
@@ -220,6 +352,36 @@ class ExpenseResponse(BaseModel):
         "idempotency_key": "550e8400-e29b-41d4-a716-446655440000",
         "ocr_status": "pendente",
         "receipt": ReceiptResponse.model_config["json_schema_extra"]["examples"][0],
+        "antifraud": {
+            "requires_approver_review": True,
+            "risk_alerts": [{
+                "code": "divergencia_valor",
+                "message": "Valor declarado (R$ 120,00) difere do valor lido na nota (R$ 12,00)",
+                "details": {"declared": "120.00", "read": "12.00", "source": "ocr"},
+            }],
+            "ocr": {
+                "source": "ocr",
+                "amount": "12.00",
+                "category_id": FOOD_ID,
+                "category_name": "Alimentação",
+                "expense_date": "2026-10-21",
+                "issuer_cnpj": "11222333000181",
+                "confidence": "0.6100",
+                "nfce_access_key": None,
+            },
+            "corrections": [{
+                "corrected_by": {"id": USER_ID, "name": "Ana Souza"},
+                "corrected_at": "2026-10-22T14:03:11-03:00",
+                "before": {
+                    "amount": "12.00", "category_id": FOOD_ID,
+                    "category_name": "Alimentação", "expense_date": "2026-10-21",
+                },
+                "after": {
+                    "amount": "120.00", "category_id": FOOD_ID,
+                    "category_name": "Alimentação", "expense_date": "2026-10-21",
+                },
+            }],
+        },
     }]})
 
     id: UUID
@@ -227,15 +389,24 @@ class ExpenseResponse(BaseModel):
     category_id: UUID
     amount: Decimal
     expense_date: date
-    status: str
+    status: ExpenseStatus
     policy_status: PolicyStatus | None
     policy_reasons: list[str]
+    issuer_cnpj: str | None = Field(
+        default=None,
+        description="CNPJ do emitente que a exportação contábil usa (14 dígitos): o digitado ou, "
+        "na falta dele, o lido na nota.",
+    )
     ocr_status: ReceiptOcrStatus | None = Field(
         default=None,
         description="Cópia de receipt.ocr_status na raiz, lida pelo app mobile; null sem nota.",
     )
     receipt: ReceiptResponse | None
     idempotency_key: UUID | None = None
+    antifraud: ExpenseAntifraudResponse | None = Field(
+        default=None,
+        description="Sinais antifraude; só vai para `admin` e `financeiro` (null para o colaborador).",
+    )
 
 
 class ExpenseOcrResponse(BaseModel):
@@ -285,7 +456,7 @@ class ExpenseOcrResponse(BaseModel):
     amount: Decimal
     category_id: UUID
     expense_date: date
-    status: str
+    status: ExpenseStatus
     ocr_status: ReceiptOcrStatus | None
     extraction: OcrExtraction | None
 
@@ -308,6 +479,10 @@ class TripDetailResponse(TripResponse):
     expenses: list[ExpenseResponse]
     totals_by_category: list[CategoryTotal]
     total: Decimal
+    antifraud: TripAntifraudSummary | None = Field(
+        default=None,
+        description="Resumo dos sinais de risco; só vai para `admin` e `financeiro`.",
+    )
 
 
 class TripClose(BaseModel):
@@ -373,6 +548,10 @@ class PendingTripResponse(TripResponse):
         "revisão ou OCR pendente. Só viagens conformes entram na aprovação em lote."
     )
     noncompliance_reason: str | None = None
+    antifraud: TripAntifraudSummary = Field(
+        description="Sinais de risco da viagem. Viagem com `requires_approver_review`, despesa "
+        "corrigida ou alerta de risco nunca entra na aprovação em lote."
+    )
 
 
 class PendingTripListResponse(BaseModel):
@@ -452,9 +631,40 @@ VALIDATION = {
 ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     "create_trip": {
         "summary": "Abrir viagem",
-        "description": "Cria a viagem com status `aberta`; tenant_id e user_id vêm do token.",
+        "description": "Cria a viagem com status `aberta`; tenant_id e user_id vêm do token.\n\n"
+        "**Idempotência (fila offline do app).** `idempotency_key` (UUID) é opcional. O app gera "
+        "a chave uma vez por viagem pendente e a reutiliza em toda repetição, inclusive depois de "
+        "perder a resposta. Primeira vez: `201`. Repetição da mesma chave pelo mesmo colaborador "
+        "do mesmo tenant: `200` com o cabeçalho `Idempotency-Replayed: true` e a viagem já "
+        "criada, no estado atual (se ela já foi encerrada ou decidida, vem assim), sem abrir outra; "
+        "vale também para dois envios simultâneos (um recebe `201`, o outro `200` com a mesma "
+        "viagem). A chave é por colaborador: outro colaborador, ou outro tenant, com a mesma "
+        "chave cria a própria viagem e nunca recebe a de ninguém. A mesma chave com outra "
+        "`origin_city` ou `start_date` é recusada com `409` (a chave pertence a outra viagem): "
+        "o app deve gerar uma chave nova. Sem `idempotency_key`, cada `POST` cria uma viagem. "
+        "Chave que não é UUID: `422`. Contrato completo para o app em `docs/idempotencia-offline.md`.",
         "response_model": TripResponse,
-        "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 422: VALIDATION},
+        "responses": {
+            200: {
+                "model": TripResponse,
+                "description": "Repetição da mesma `idempotency_key`: devolve a viagem já criada "
+                "(estado atual), sem abrir outra.",
+                "headers": {
+                    "Idempotency-Replayed": {
+                        "description": "Sempre `true` neste caso; ausente no `201`.",
+                        "schema": {"type": "string", "enum": ["true"]},
+                    }
+                },
+            },
+            401: UNAUTHORIZED,
+            403: TENANT_SUSPENDED,
+            409: _error(
+                "A `idempotency_key` já foi usada por este colaborador numa viagem com outra "
+                "cidade de origem ou data de início.",
+                "Chave de idempotência já usada com outros dados",
+            ),
+            422: VALIDATION,
+        },
     },
     "list_trips": {
         "summary": "Listar viagens",
@@ -470,7 +680,10 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     "get_trip": {
         "summary": "Consultar viagem",
         "description": "Traz as despesas e o total parcial por categoria. Colaborador lê só as "
-        "próprias; Admin e Financeiro leem qualquer viagem do tenant.",
+        "próprias; Admin e Financeiro leem qualquer viagem do tenant. Para Admin e Financeiro "
+        "cada despesa traz o bloco `antifraud` (leitura da nota, alertas de risco, correções "
+        "manuais com valores antes e depois) e a viagem traz o resumo `antifraud`; o "
+        "colaborador recebe `null` nesses campos.",
         "response_model": TripDetailResponse,
         "responses": {401: UNAUTHORIZED, 403: TENANT_SUSPENDED, 404: TRIP_NOT_FOUND},
     },
@@ -496,14 +709,26 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     "create_expense": {
         "summary": "Registrar despesa",
         "description": "Avalia a despesa na política vigente (S3-12) e devolve o resultado; "
-        "com object_key, cria a nota com ocr_status `pendente`.",
+        "com object_key, cria a nota com ocr_status `pendente`. A data não pode ser anterior "
+        "ao início da viagem nem posterior a hoje (fuso de São Paulo): `422`. O servidor lê "
+        "o arquivo da nota no armazenamento e calcula o SHA-256; o mesmo arquivo já anexado a "
+        "outra despesa da empresa (qualquer viagem ou colaborador) é recusado com `409 "
+        "Comprovante duplicado`. Repetir a mesma `idempotency_key` devolve a despesa já criada "
+        "(`200`), nunca `409` de duplicidade. Arquivo ausente no armazenamento: `422`; "
+        "armazenamento fora do ar: `503`.",
         "response_model": ExpenseResponse,
         "responses": {
             401: UNAUTHORIZED,
             403: TENANT_SUSPENDED,
             404: TRIP_NOT_FOUND,
-            409: TRIP_CLOSED,
+            409: _error(
+                "A viagem está encerrada (\"Viagem encerrada\"), a nota já está vinculada a "
+                "outra despesa (\"Comprovante já vinculado a outra despesa\") ou o mesmo "
+                "arquivo já foi usado em outra despesa da empresa (\"Comprovante duplicado\").",
+                "Viagem encerrada",
+            ),
             422: VALIDATION,
+            503: _error("Armazenamento de notas indisponível.", "Armazenamento de notas indisponível"),
         },
     },
     "get_expense_ocr": {
@@ -525,10 +750,14 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     "correct_expense_ocr": {
         "summary": "Corrigir despesa em revisão após OCR",
         "description": (
-            "Confirma valor, categoria e data finais de uma despesa em revisar e muda seu status "
-            "para validado. Permitido ao colaborador dono da viagem ou ao Admin do tenant "
-            "enquanto a viagem estiver aberta. Reavalia a política aplicável à data final, substituindo a avaliação "
-            "de política anterior. Dados, resultado e autoria são gravados na mesma transação."
+            "Confirma valor, categoria e data finais de uma despesa em revisar. Correção do "
+            "colaborador nunca valida sozinha: o status vai para `revisao_aprovador` e o gestor "
+            "decide (aprovar ou rejeitar a despesa). Só a correção feita por Admin muda o status "
+            "para validado. Em ambos os casos a correção fica registrada (quem, quando, valores "
+            "antes e depois) e as divergências com a leitura da nota são recalculadas. Permitido "
+            "ao colaborador dono da viagem ou ao Admin do tenant enquanto a viagem estiver "
+            "aberta; a data não pode ser futura (`422`). Reavalia a política aplicável à data "
+            "final. Dados, correção e autoria são gravados na mesma transação."
         ),
         "response_model": ExpenseResponse,
         "responses": {
@@ -541,14 +770,25 @@ ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
     },
     "update_expense": {
         "summary": "Editar despesa",
-        "description": "Só o dono, com a viagem aberta. A política é reavaliada.",
+        "description": "Só o dono, com a viagem aberta. A política é reavaliada. Mudar valor, "
+        "categoria ou data de uma despesa já lida pelo OCR/SEFAZ é uma correção: fica registrada, "
+        "o status vai para `revisao_aprovador` e nunca volta a `validado` sozinho. Uma "
+        "`expense_date` nova não pode ser futura (`422`). Trocar a `object_key` refaz a leitura "
+        "da nota, descarta os alertas da nota anterior e recusa (`409 Comprovante duplicado`) "
+        "um arquivo já usado em outra despesa da empresa.",
         "response_model": ExpenseResponse,
         "responses": {
             401: UNAUTHORIZED,
             403: TENANT_SUSPENDED,
             404: EXPENSE_NOT_FOUND,
-            409: TRIP_CLOSED,
+            409: _error(
+                "A viagem está encerrada (\"Viagem encerrada\"), a nota já está vinculada a "
+                "outra despesa (\"Comprovante já vinculado a outra despesa\") ou o mesmo "
+                "arquivo já foi usado em outra despesa da empresa (\"Comprovante duplicado\").",
+                "Viagem encerrada",
+            ),
             422: VALIDATION,
+            503: _error("Armazenamento de notas indisponível.", "Armazenamento de notas indisponível"),
         },
     },
     "delete_expense": {

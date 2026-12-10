@@ -28,6 +28,8 @@ class NotificationKind:
     trip_rejected = "viagem_rejeitada"
     expense_approved = "despesa_aprovada"
     expense_rejected = "despesa_rejeitada"
+    payment_paid = "pagamento_realizado"
+    payment_failed = "pagamento_falhou"
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,16 @@ class ExpenseSnapshot:
     category_name: str
     amount: Decimal
     expense_date: date
+
+
+@dataclass(frozen=True)
+class PaymentSnapshot:
+    trip_id: UUID
+    batch_id: UUID
+    tenant_id: UUID
+    owner: Recipient
+    origin_city: str
+    amount: Decimal
 
 
 class NotificationStore(Protocol):
@@ -236,6 +248,54 @@ class ApprovalNotifier:
                     "decision": verb,
                     "reason": reason,
                 },
+            )
+        ])
+
+    async def payment_updated(
+        self,
+        payment: PaymentSnapshot,
+        *,
+        paid: bool,
+        reference: str | None = None,
+        reason: str | None = None,
+    ) -> None:
+        if paid:
+            title = "Pagamento realizado"
+            body = (
+                f"O reembolso de {format_brl(payment.amount)} da viagem de "
+                f"{payment.origin_city} foi pago. Referência: {reference}."
+            )
+            kind = NotificationKind.payment_paid
+        else:
+            title = "Falha no pagamento"
+            body = (
+                f"O pagamento do reembolso de {format_brl(payment.amount)} da viagem de "
+                f"{payment.origin_city} falhou. Motivo: {reason}."
+            )
+            kind = NotificationKind.payment_failed
+        data = {
+            "trip_id": str(payment.trip_id),
+            "batch_id": str(payment.batch_id),
+            "amount": str(payment.amount),
+            "payment_status": "paga" if paid else "falhou",
+            "payment_reference": reference,
+            "failure_reason": reason,
+        }
+        await self._save([
+            _notification(
+                tenant_id=payment.tenant_id,
+                user_id=payment.owner.id,
+                kind=kind,
+                title=title,
+                body=body,
+                data=data,
+            )
+        ])
+        await self._email([
+            OutgoingEmail(
+                to=payment.owner.email,
+                subject=f"[Credly] {title}: {payment.origin_city}",
+                body=f"Olá, {payment.owner.name}.\n\n{body}",
             )
         ])
 

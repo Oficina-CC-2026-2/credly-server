@@ -1,8 +1,10 @@
 """M1: viagens, aprovações, despesas e analytics rodam na sessão com RLS (api_user + tenant).
 
-O engine do lifespan (`app.state.sessions`) pertence ao dono do schema e ignora o RLS. As rotas
-com dados do tenant precisam do engine de `app.db.session`, que faz `SET ROLE api_user` e injeta
-`app.current_tenant` a cada checkout. Os testes trocam o factory por `app.state.tenant_sessions`.
+As rotas com dados do tenant usam o factory de `app.db.session`, que injeta `app.current_tenant` a
+cada checkout. O engine do lifespan (`app.state.sessions`) também passa pelo RLS (credencial
+restrita e os mesmos hooks, ver `test_rls_all_sessions.py`), mas é o das consultas de autenticação
+e de usuários/convites; por isso estas rotas não podem tocá-lo. Os testes trocam o factory por
+`app.state.tenant_sessions`.
 """
 import asyncio
 from types import SimpleNamespace
@@ -31,7 +33,7 @@ class SpyFactory:
 
 
 def lifespan_sessions_must_not_be_used():
-    raise AssertionError("a rota usou app.state.sessions (engine sem RLS)")
+    raise AssertionError("a rota usou app.state.sessions em vez do factory de app.db.session")
 
 
 async def scenario_without_session_override(monkeypatch):
@@ -108,7 +110,7 @@ def test_trips_session_runs_as_api_user_with_the_request_tenant():
     who = "SELECT current_user, current_setting('app.current_tenant', true)"
 
     async def probe():
-        # Engine "do lifespan": mesmo banco, sem os hooks de RLS (o que app.state.sessions é).
+        # Engine do dono do schema (migração e seed): sem hooks nem papel restrito.
         bare = create_async_engine(db_session.settings.async_database_url)
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
             sessions=async_sessionmaker(bare, expire_on_commit=False),
@@ -132,5 +134,5 @@ def test_trips_session_runs_as_api_user_with_the_request_tenant():
         bare_row, rls_row = asyncio.run(probe())
     except OSError as error:  # host do banco não resolve/recusa fora do ambiente de verificação
         pytest.skip(f"PostgreSQL indisponível: {type(error).__name__}")
-    assert bare_row[0] != "api_user", "o engine sem hooks deveria ser o dono do schema"
+    assert bare_row[0] != "api_user", "o engine do dono do schema não passa por SET ROLE"
     assert rls_row == ("api_user", str(TENANT_A))

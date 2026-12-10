@@ -15,24 +15,37 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
+# Endurecimento comum: sem capabilities, sem escalar privilégio, filesystem somente leitura
+# (só /tmp, em memória, é gravável). Serviços de aplicação rodam com o uid 10001 da imagem.
+x-hardened: &hardened
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=128m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-app-hardened: &app-hardened
+  <<: *hardened
+  user: "10001:10001"
+
 x-api-environment: &api-environment
   CREDLY_ENVIRONMENT: production
-  CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
-  CREDLY_POSTGRES_USER: ${POSTGRES_USER}
-  CREDLY_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-  CREDLY_POSTGRES_DB: ${POSTGRES_DB}
-  CREDLY_POSTGRES_HOST: db
-  CREDLY_POSTGRES_PORT: "5432"
+  # api, worker e beat conectam como api_user (sem superusuário e sem BYPASSRLS); em production a
+  # aplicação recusa subir com outra credencial. O dono do schema (POSTGRES_USER) só entra em
+  # `migrate` e `seed`.
+  CREDLY_APP_DATABASE_URL: postgresql+asyncpg://api_user:${POSTGRES_APP_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
   CREDLY_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
-  CREDLY_MONGO_URL: mongodb://${MONGO_ROOT_USER:?}:${MONGO_ROOT_PASSWORD:?}@mongo:27017/?authSource=admin
+  # Usuário de serviço do Mongo (readWrite só no banco do Credly), criado pelo mongo-init.
+  CREDLY_MONGO_URL: mongodb://${MONGO_APP_USER:-credly_app}:${MONGO_APP_PASSWORD:?Configure MONGO_APP_PASSWORD no .env.homolog}@mongo:27017/${CREDLY_MONGO_DB:-credly}?authSource=${CREDLY_MONGO_DB:-credly}
   CREDLY_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
   # A API assina as URLs com o host público, o mesmo que o app usa no PUT. O
   # worker de OCR baixa o comprovante pelo endpoint interno, sem sair da rede.
   CREDLY_OBJECT_STORAGE_ENDPOINT: https://${S3_DOMAIN:?}
   CREDLY_OBJECT_STORAGE_INTERNAL_ENDPOINT: http://minio:9000
   CREDLY_OBJECT_STORAGE_HEALTH_URL: http://minio:9000/minio/health/live
-  CREDLY_OBJECT_STORAGE_ACCESS_KEY: ${MINIO_ROOT_USER:?}
-  CREDLY_OBJECT_STORAGE_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?}
+  # Usuário de serviço do MinIO (só o bucket do Credly), criado pelo minio-init.
+  CREDLY_OBJECT_STORAGE_ACCESS_KEY: ${MINIO_APP_ACCESS_KEY:-credly-app}
+  CREDLY_OBJECT_STORAGE_SECRET_KEY: ${MINIO_APP_SECRET_KEY:?Configure MINIO_APP_SECRET_KEY no .env.homolog}
   CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
   # Painel e API são same-origin (/api); o app nativo não usa CORS.
   CREDLY_CORS_ALLOWED_ORIGINS: https://${HOMOLOG_DOMAIN:?}
@@ -49,9 +62,60 @@ x-api-environment: &api-environment
   CREDLY_SMTP_STARTTLS: ${CREDLY_SMTP_STARTTLS:-true}
   CREDLY_ACCESS_TOKEN_TTL_SECONDS: ${CREDLY_ACCESS_TOKEN_TTL_SECONDS:-300}
   CREDLY_REFRESH_TOKEN_TTL_SECONDS: ${CREDLY_REFRESH_TOKEN_TTL_SECONDS:-604800}
+  CREDLY_LOG_LEVEL: ${CREDLY_LOG_LEVEL:-INFO}
+  CREDLY_METRICS_TOKEN: ${CREDLY_METRICS_TOKEN:-}
+  CREDLY_SENTRY_DSN: ${CREDLY_SENTRY_DSN:-}
+  CREDLY_SENTRY_TRACES_SAMPLE_RATE: ${CREDLY_SENTRY_TRACES_SAMPLE_RATE:-0}
   CREDLY_LLM_BASE_URL: ${CREDLY_LLM_BASE_URL:-}
   CREDLY_LLM_API_KEY: ${CREDLY_LLM_API_KEY:-}
   CREDLY_LLM_MODEL: ${CREDLY_LLM_MODEL:-}
+  # LGPD: chaveiro de cifra de CPF, telefone e chave PIX (id:chave,id:chave) e chave do
+  # índice cego. Sem elas a migração e a API não sobem; guarde-as fora do repositório.
+  CREDLY_PII_ENCRYPTION_KEYS: ${CREDLY_PII_ENCRYPTION_KEYS:?Configure CREDLY_PII_ENCRYPTION_KEYS no .env.homolog}
+  CREDLY_PII_BLIND_INDEX_KEY: ${CREDLY_PII_BLIND_INDEX_KEY:?Configure CREDLY_PII_BLIND_INDEX_KEY no .env.homolog}
+  # LGPD: expurgo por prazo (tarefa diária do worker). Desligado e em simulação por padrão.
+  CREDLY_RETENTION_ENABLED: ${CREDLY_RETENTION_ENABLED:-false}
+  CREDLY_RETENTION_DRY_RUN: ${CREDLY_RETENTION_DRY_RUN:-true}
+  CREDLY_RETENTION_BATCH_SIZE: ${CREDLY_RETENTION_BATCH_SIZE:-500}
+  CREDLY_RETENTION_DEACTIVATED_USER_DAYS: ${CREDLY_RETENTION_DEACTIVATED_USER_DAYS:-365}
+  CREDLY_RETENTION_RECEIPT_DAYS: ${CREDLY_RETENTION_RECEIPT_DAYS:-1825}
+  CREDLY_RETENTION_EXPIRED_TOKEN_DAYS: ${CREDLY_RETENTION_EXPIRED_TOKEN_DAYS:-30}
+  CREDLY_RETENTION_AUDIT_DAYS: ${CREDLY_RETENTION_AUDIT_DAYS:-1825}
+  CREDLY_RETENTION_PRIVACY_AUDIT_DAYS: ${CREDLY_RETENTION_PRIVACY_AUDIT_DAYS:-1825}
+  CREDLY_RETENTION_NOTIFICATION_DAYS: ${CREDLY_RETENTION_NOTIFICATION_DAYS:-730}
+  # Demais configurações de settings.py. Sem valor aqui (`NOME:`), a variável passa do .env.homolog quando
+  # está definida e, quando não está, nem chega ao contêiner: vale o padrão do código. Por isso não
+  # se repete o padrão (um valor vazio quebraria as numéricas). Configuração nova de settings.py:
+  # uma linha com o nome. tests/test_compose_settings_passthrough.py falha se faltar.
+  CREDLY_APP_NAME:
+  CREDLY_APP_VERSION:
+  CREDLY_AUTH_COOKIE_SECURE:
+  CREDLY_AUTH_REFRESH_COOKIE_PATH:
+  CREDLY_AUTH_REFRESH_REUSE_GRACE_SECONDS:
+  CREDLY_INVITATION_TTL_HOURS:
+  CREDLY_JWT_AUDIENCE:
+  CREDLY_JWT_ISSUER:
+  CREDLY_LLM_TIMEOUT_SECONDS:
+  CREDLY_LLM_USE_RESPONSE_FORMAT:
+  CREDLY_LOGIN_ACCOUNT_ATTEMPTS:
+  CREDLY_LOGIN_ACCOUNT_BACKOFF_SECONDS:
+  CREDLY_LOGIN_ACCOUNT_MAX_BACKOFF_SECONDS:
+  CREDLY_LOGIN_ACCOUNT_WINDOW_SECONDS:
+  CREDLY_OBJECT_STORAGE_REGION:
+  CREDLY_OCR_CONFIDENCE_THRESHOLD:
+  CREDLY_OCR_PDF_MAX_BYTES:
+  CREDLY_OCR_PDF_MAX_PAGES:
+  CREDLY_OCR_REQUEUE_AFTER_MINUTES:
+  CREDLY_OCR_REQUEUE_BATCH_SIZE:
+  CREDLY_OCR_REQUEUE_INTERVAL_SECONDS:
+  CREDLY_OCR_REQUEUE_MAX_ATTEMPTS:
+  CREDLY_OCR_TESSERACT_FALLBACK_PSMS:
+  CREDLY_OCR_TESSERACT_PSM:
+  CREDLY_PASSWORD_RESET_TTL_MINUTES:
+  CREDLY_RECEIPT_MAX_SIZE_BYTES:
+  CREDLY_RECEIPT_URL_TTL_SECONDS:
+  CREDLY_SECURITY_HSTS_ENABLED:
+  CREDLY_SMTP_TIMEOUT_SECONDS:
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Configure JWT_SECRET_KEY no .env.homolog}
 
 services:
@@ -71,6 +135,12 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     networks: [edge]
+    # Root dentro do container só para abrir as portas 80/443; sem as demais capabilities.
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
     depends_on:
       api:
         condition: service_healthy
@@ -90,8 +160,10 @@ services:
     # A porta 8000 só é alcançável pelo Caddy, então é seguro confiar no
     # X-Forwarded-For dele (o rate limit de login usa o IP do cliente).
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
-              "--proxy-headers", "--forwarded-allow-ips", "*", "--no-server-header"]
+              "--proxy-headers", "--forwarded-allow-ips", "*", "--no-server-header",
+              "--log-config", "app/infrastructure/uvicorn_logging.json"]
     environment: *api-environment
+    <<: *app-hardened
     networks: [edge, data]
     depends_on:
       migrate:
@@ -100,6 +172,8 @@ services:
         condition: service_healthy
       mongo:
         condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
       minio-init:
         condition: service_completed_successfully
     healthcheck:
@@ -120,7 +194,11 @@ services:
     build: .
     restart: "no"
     command: ["alembic", "upgrade", "head"]
-    environment: *api-environment
+    environment:
+      <<: *api-environment
+      # Credencial do dono: aplica as migrations e define a senha do api_user (CREDLY_APP_DATABASE_URL).
+      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+    <<: *app-hardened
     networks: [data]
     depends_on:
       db:
@@ -134,9 +212,10 @@ services:
     image: ${CREDLY_API_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-server:homolog}
     build: .
     restart: unless-stopped
-    command: ["celery", "-A", "app.modules.ocr.worker:celery_app", "worker",
+    command: ["celery", "--quiet", "-A", "app.modules.ocr.worker:celery_app", "worker",
               "--loglevel=info", "--concurrency=2"]
     environment: *api-environment
+    <<: *app-hardened
     networks: [edge, data]
     depends_on:
       migrate:
@@ -145,6 +224,8 @@ services:
         condition: service_healthy
       mongo:
         condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
       minio-init:
         condition: service_completed_successfully
     deploy:
@@ -153,14 +234,17 @@ services:
     logging: *logging
 
   # Celery Beat (S6-13): agenda o recálculo diário das previsões de gasto
-  # (02:00 UTC); quem executa a tarefa é o `worker`. Rode uma única instância.
+  # (02:00 UTC) e a varredura de leituras de OCR paradas (a cada 5 min); quem
+  # executa as tarefas é o `worker`. Rode uma única instância.
   beat:
     image: ${CREDLY_API_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-server:homolog}
     build: .
     restart: unless-stopped
-    command: ["celery", "-A", "app.modules.analytics.worker:celery_app", "beat",
-              "--loglevel=info"]
+    # O arquivo de agenda do Beat vai para o tmpfs (o filesystem do container é somente leitura).
+    command: ["celery", "--quiet", "-A", "app.modules.analytics.worker:celery_app", "beat",
+              "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]
     environment: *api-environment
+    <<: *app-hardened
     networks: [data]
     depends_on:
       migrate:
@@ -183,13 +267,20 @@ services:
     command: ${CREDLY_SEED_COMMAND:-python -m app.db.seed}
     environment:
       <<: *api-environment
+      # O seed escreve em todos os tenants: usa a credencial do dono, não a da aplicação.
+      CREDLY_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
       CREDLY_SEED_PASSWORD: ${CREDLY_SEED_PASSWORD:?Configure CREDLY_SEED_PASSWORD}
       CREDLY_SEED_DEMO_PASSWORD: ${CREDLY_SEED_PASSWORD}
       # Este ambiente é marcado como produção: seed_demo e seed_notifications só rodam com 1.
       CREDLY_ALLOW_DEMO_SEED: ${CREDLY_ALLOW_DEMO_SEED:-0}
+    <<: *app-hardened
     networks: [data]
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      mongo-init:
+        condition: service_completed_successfully
+      minio-init:
         condition: service_completed_successfully
     logging: *logging
 
@@ -200,21 +291,104 @@ services:
       # CSP do nginx do painel: libera as fotos das notas servidas pelo MinIO (URLs pré-assinadas)
       CSP_EXTRA_ORIGINS: https://${S3_DOMAIN:?}
     networks: [edge]
+    security_opt: ["no-new-privileges:true"]
     deploy:
       resources:
         limits: {cpus: "0.25", memory: 64M}
     logging: *logging
 
+  # One-shot, o primeiro da cadeia: acerta o dono dos volumes de dados antes de qualquer serviço
+  # sobre eles subir. Postgres, Mongo, Redis, MinIO e backup rodam sem root e sem capabilities, então
+  # nenhum deles consegue consertar um volume que a versão anterior deixou com outro dono (o Redis
+  # da versão anterior rodava como root e gravou o AOF como root). Esta é a ÚNICA parte da stack de
+  # dados que roda como root, só com CHOWN, DAC_READ_SEARCH (atravessar diretórios 0700 de outro
+  # dono) e FOWNER (corrigir o modo do appendonlydir), sem rede, sem porta e com o filesystem
+  # somente leitura.
+  #
+  # Idempotente e barato: um único `find` por volume lista só o que está com dono errado e o `chown`
+  # corrige só isso; com tudo certo não muda nada (o log diz "nada a corrigir"). Os uid:gid abaixo
+  # têm de ser os `user:` dos serviços (tests/test_homolog_volume_init.py confere). Um volume
+  # persistente novo precisa de uma linha `fix` aqui e de `depends_on: volume-init` no serviço dele.
+  #
+  # Fora daqui, de propósito: caddy_data e caddy_config (o Caddy roda como root no container) e o
+  # BACKUP_VOLUME quando for uma pasta do host: o init só toca no volume nomeado `backup_data`, nunca
+  # em caminho do host (ver docs/homologacao.md).
+  volume-init:
+    image: alpine:3.22
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        set -o pipefail
+        fix() { # <ponto de montagem> <uid> <gid>
+          start=$$(date +%s)
+          before=$$(stat -c '%u:%g' "$$1")
+          changed=$$(find "$$1" -xdev \( ! -user "$$2" -o ! -group "$$3" \) -print -exec chown -h "$$2:$$3" '{}' + | wc -l)
+          if [ "$$changed" -eq 0 ]; then
+            echo "volume-init: $$1 já é $$2:$$3, nada a corrigir ($$(( $$(date +%s) - start ))s)"
+          else
+            echo "volume-init: $$1 corrigido para $$2:$$3: $$changed entradas, raiz era $$before ($$(( $$(date +%s) - start ))s)"
+          fi
+        }
+        fix_mode() { # <caminho> <modo>; o caminho pode não existir num volume novo
+          [ -e "$$1" ] || return 0
+          before=$$(stat -c '%a' "$$1")
+          if [ "$$before" != "$$2" ]; then
+            chmod "$$2" "$$1"
+            echo "volume-init: modo de $$1 corrigido de $$before para $$2"
+          else
+            echo "volume-init: modo de $$1 já é $$2"
+          fi
+        }
+        fix /volumes/postgres_data 70 70
+        fix /volumes/mongo_data 999 999
+        fix /volumes/mongo_configdb 999 999
+        fix /volumes/redis_data 999 1000
+        # A versão antiga deixa este diretório 0700. Mesmo depois do chown dos AOFs, o entrypoint
+        # endurecido do Redis começa como root sem DAC_OVERRIDE e não consegue atravessá-lo.
+        fix_mode /volumes/redis_data/appendonlydir 755
+        fix /volumes/minio_data 100 101
+        fix /volumes/backup_data 10002 10002
+    volumes:
+      - postgres_data:/volumes/postgres_data
+      - mongo_data:/volumes/mongo_data
+      - mongo_configdb:/volumes/mongo_configdb
+      - redis_data:/volumes/redis_data
+      - minio_data:/volumes/minio_data
+      - backup_data:/volumes/backup_data
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 64M}
+    logging: *logging
+
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    # Já sobe como `postgres` (uid 70): o volume pertence a ele (volume-init), então o entrypoint não precisa ser root.
+    user: "70:70"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /run/postgresql:rw,nosuid,size=1m,uid=70,gid=70
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:?}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks: [data]
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -228,13 +402,23 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    # Sobe direto como `redis` (uid 999, gid 1000), dono do volume depois do volume-init: sem root, sem
+    # capability nenhuma e sem depender do entrypoint da imagem para trocar o dono de /data. (A versão
+    # anterior rodava o servidor como root por `sh -c` e deixou o AOF como root; o volume-init corrige.)
+    user: "999:1000"
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?}"]
     environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
       REDISCLI_AUTH: ${REDIS_PASSWORD}
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     volumes:
       - redis_data:/data
     networks: [data]
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -248,12 +432,22 @@ services:
   mongo:
     image: mongo:7-jammy
     restart: unless-stopped
+    # Sobe direto como `mongodb` (uid 999), dono do volume (volume-init).
+    user: "999:999"
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?}
     volumes:
       - mongo_data:/data/db
+      - mongo_configdb:/data/configdb
     networks: [data]
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
     healthcheck:
       # ping não exige autenticação.
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
@@ -274,15 +468,22 @@ services:
       dockerfile: docker/minio/Dockerfile
     restart: unless-stopped
     command: ["server", "/data"]
+    # Usuário `minio` da imagem (uid 100, gid 101, fixos em docker/minio/Dockerfile), dono do volume
+    # (volume-init); a credencial root só serve ao servidor e ao minio-init.
+    user: "100:101"
+    <<: *hardened
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
       MINIO_BROWSER: "off"
       # CORS é global no MinIO: libera o PUT/GET pré-assinado vindo do painel.
       MINIO_API_CORS_ALLOW_ORIGIN: https://${HOMOLOG_DOMAIN}
     volumes:
       - minio_data:/data
     networks: [edge, data]
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9000/minio/health/live"]
       interval: 5s
@@ -299,17 +500,144 @@ services:
     depends_on:
       minio:
         condition: service_healthy
+    <<: *hardened
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
       CREDLY_OBJECT_STORAGE_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
+      MINIO_APP_ACCESS_KEY: ${MINIO_APP_ACCESS_KEY:-credly-app}
+      MINIO_APP_SECRET_KEY: ${MINIO_APP_SECRET_KEY:?Configure MINIO_APP_SECRET_KEY no .env.homolog}
+      MINIO_BACKUP_ACCESS_KEY: ${MINIO_BACKUP_ACCESS_KEY:-credly-backup}
+      MINIO_BACKUP_SECRET_KEY: ${MINIO_BACKUP_SECRET_KEY:?Configure MINIO_BACKUP_SECRET_KEY no .env.homolog}
+    # Bucket privado + usuários de serviço (docker/minio/init.sh, dentro da imagem).
+    entrypoint: ["credly-minio-init"]
+    networks: [data]
+    logging: *logging
+
+  # One-shot: usuário de serviço do Postgres só para o backup (leitura de tudo, ignora RLS no dump,
+  # sem ser superusuário). Idempotente; reaplica a senha a cada `up`. O dono do banco (POSTGRES_USER)
+  # continua sendo o que a API usa; ver "Limitações conhecidas" em docs/homologacao.md.
+  db-init:
+    image: postgres:16-alpine
+    restart: "no"
+    user: "70:70"
+    <<: *hardened
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:?}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      PGDATABASE: ${POSTGRES_DB:?}
+      POSTGRES_BACKUP_USER: ${POSTGRES_BACKUP_USER:-credly_backup}
+      POSTGRES_BACKUP_PASSWORD: ${POSTGRES_BACKUP_PASSWORD:?Configure POSTGRES_BACKUP_PASSWORD no .env.homolog}
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - >-
-        mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}" &&
-        mc mb --ignore-existing "local/$${CREDLY_OBJECT_STORAGE_BUCKET}" &&
-        mc anonymous set none "local/$${CREDLY_OBJECT_STORAGE_BUCKET}"
+      - |
+        psql -X -q -v ON_ERROR_STOP=1 -v u="$${POSTGRES_BACKUP_USER}" -v p="$${POSTGRES_BACKUP_PASSWORD}" <<'SQL'
+        SELECT format('CREATE ROLE %I LOGIN', :'u') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'u') \gexec
+        SELECT format('ALTER ROLE %I WITH LOGIN NOSUPERUSER BYPASSRLS PASSWORD %L', :'u', :'p') \gexec
+        SELECT format('GRANT pg_read_all_data TO %I', :'u') \gexec
+        SQL
     networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+    logging: *logging
+
+  # One-shot: usuários de serviço do Mongo. `credly_app` (readWrite só no banco do Credly) é o que a
+  # API e o worker usam; `credly_backup` (papel `backup`) é o do mongodump. O root fica só para isto.
+  mongo-init:
+    image: mongo:7-jammy
+    restart: "no"
+    user: "999:999"
+    <<: *hardened
+    environment:
+      HOME: /tmp
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER:?}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?}
+      CREDLY_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
+      MONGO_APP_USER: ${MONGO_APP_USER:-credly_app}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?Configure MONGO_APP_PASSWORD no .env.homolog}
+      MONGO_BACKUP_USER: ${MONGO_BACKUP_USER:-credly_backup}
+      MONGO_BACKUP_PASSWORD: ${MONGO_BACKUP_PASSWORD:?Configure MONGO_BACKUP_PASSWORD no .env.homolog}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        exec mongosh --quiet --host mongo --username "$${MONGO_ROOT_USER}" --password "$${MONGO_ROOT_PASSWORD}" \
+          --authenticationDatabase admin --eval '
+            const env = process.env;
+            function upsert(dbName, user, pwd, roles) {
+              const target = db.getSiblingDB(dbName);
+              if (target.getUser(user)) { target.updateUser(user, {pwd: pwd, roles: roles}); }
+              else { target.createUser({user: user, pwd: pwd, roles: roles}); }
+              print("mongo-init: usuário " + user + " em " + dbName);
+            }
+            upsert(env.CREDLY_MONGO_DB, env.MONGO_APP_USER, env.MONGO_APP_PASSWORD,
+                   [{role: "readWrite", db: env.CREDLY_MONGO_DB}]);
+            upsert("admin", env.MONGO_BACKUP_USER, env.MONGO_BACKUP_PASSWORD, [{role: "backup", db: "admin"}]);
+          '
+    networks: [data]
+    depends_on:
+      mongo:
+        condition: service_healthy
+    logging: *logging
+
+  # Backup diário de Postgres, MongoDB e MinIO (backup.sh) e retenção; opcionalmente cifra (age) e
+  # cópia para um S3 externo. Os backups ficam em BACKUP_VOLUME (volume nomeado ou, se for um
+  # caminho absoluto, pasta do host: use um disco/ponto de montagem diferente do dos bancos).
+  # Runbook, restauração e teste de restauração: docs/backup-restauracao.md
+  backup:
+    image: ${CREDLY_BACKUP_IMAGE:-ghcr.io/oficina-cc-2026-2/credly-backup:homolog}
+    build:
+      context: .
+      dockerfile: docker/backup/Dockerfile
+    restart: unless-stopped
+    user: "10002:10002"
+    <<: *hardened
+    environment:
+      BACKUP_POSTGRES_HOST: db
+      BACKUP_POSTGRES_DB: ${POSTGRES_DB:?}
+      BACKUP_POSTGRES_USER: ${POSTGRES_BACKUP_USER:-credly_backup}
+      BACKUP_POSTGRES_PASSWORD: ${POSTGRES_BACKUP_PASSWORD:?Configure POSTGRES_BACKUP_PASSWORD no .env.homolog}
+      BACKUP_MONGO_URI: mongodb://${MONGO_BACKUP_USER:-credly_backup}:${MONGO_BACKUP_PASSWORD:?Configure MONGO_BACKUP_PASSWORD no .env.homolog}@mongo:27017/?authSource=admin
+      BACKUP_MONGO_DB: ${CREDLY_MONGO_DB:-credly}
+      BACKUP_MINIO_ENDPOINT: http://minio:9000
+      BACKUP_MINIO_ACCESS_KEY: ${MINIO_BACKUP_ACCESS_KEY:-credly-backup}
+      BACKUP_MINIO_SECRET_KEY: ${MINIO_BACKUP_SECRET_KEY:?Configure MINIO_BACKUP_SECRET_KEY no .env.homolog}
+      BACKUP_MINIO_BUCKET: ${CREDLY_OBJECT_STORAGE_BUCKET:-credly-receipts}
+      BACKUP_SCHEDULE_UTC: ${BACKUP_SCHEDULE_UTC:-03:30}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_MIN_KEEP: ${BACKUP_MIN_KEEP:-3}
+      BACKUP_MAX_AGE_HOURS: ${BACKUP_MAX_AGE_HOURS:-36}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_PREFIX: ${BACKUP_S3_PREFIX:-credly}
+      BACKUP_S3_PROVIDER: ${BACKUP_S3_PROVIDER:-AWS}
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      BACKUP_S3_ACCESS_KEY_ID: ${BACKUP_S3_ACCESS_KEY_ID:-}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${BACKUP_S3_SECRET_ACCESS_KEY:-}
+    volumes:
+      - ${BACKUP_VOLUME:-backup_data}:/backups
+    # `edge` dá saída para a internet (S3 externo); `data` alcança os bancos. Não publica porta.
+    networks: [edge, data]
+    depends_on:
+      db:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      volume-init:
+        condition: service_completed_successfully
+      db-init:
+        condition: service_completed_successfully
+      mongo-init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 384M}
     logging: *logging
 
 networks:
@@ -323,4 +651,6 @@ volumes:
   postgres_data:
   redis_data:
   mongo_data:
+  mongo_configdb:
   minio_data:
+  backup_data:
