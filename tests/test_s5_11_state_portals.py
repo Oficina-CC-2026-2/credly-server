@@ -5,7 +5,11 @@ import pytest
 from app.application.nfce import InvoiceNotFoundError
 from app.domain.nfce import NfceQrCode
 from app.infrastructure.nfce.safe_http_client import HttpResponse
-from app.infrastructure.nfce.state_portals import STATE_PORTAL_ADDRESSES, create_state_portals
+from app.infrastructure.nfce.state_portals import (
+    HTTP_ONLY_STATES,
+    STATE_PORTAL_ADDRESSES,
+    create_state_portals,
+)
 
 BRAZILIAN_STATES = {
     "AC", "AL", "AM", "AP", "BA", "CE", "DF", "ES", "GO", "MA", "MG", "MS", "MT", "PA",
@@ -80,7 +84,7 @@ def test_receipt_is_queried_at_its_own_state_portal_with_only_the_qr_code_parame
         ("DF", "https://ww1.receita.fazenda.df.gov.br/DecVisualizador/Nfce/qrcode?p="),
         ("SP", "https://www.nfce.fazenda.sp.gov.br/qrcode?p="),
         ("RS", "https://www.sefaz.rs.gov.br/NFCE/NFCE-COM.aspx?p="),
-        ("PR", "http://www.fazenda.pr.gov.br/nfce/qrcode?p="),
+        ("PR", "https://www.fazenda.pr.gov.br/nfce/qrcode?p="),
         ("BA", "http://nfe.sefaz.ba.gov.br/servicos/nfce/qrcode.aspx?p="),
         ("MS", "http://www.dfe.ms.gov.br/nfce/qrcode?p="),
         ("RJ", "https://consultadfe.fazenda.rj.gov.br/consultaNFCe/QRCode?p="),
@@ -100,3 +104,19 @@ def test_official_qr_code_addresses_seen_on_real_receipts(
         )
 
     assert http_client.requested_urls[0].startswith(expected_start)
+
+
+def test_only_the_documented_states_are_still_queried_over_plain_http() -> None:
+    """17 portais usavam http://; os que respondem com certificado válido passaram para https.
+
+    Os que ficaram (certificado inválido ou redirecionamento de volta para http) estão em
+    HTTP_ONLY_STATES, com o motivo no módulo: sair dessa lista exige verificar o portal de novo.
+    """
+    over_http = {
+        state for state, address in STATE_PORTAL_ADDRESSES.items()
+        if urlsplit(address.query_url).scheme == "http"
+    }
+
+    assert over_http == HTTP_ONLY_STATES
+    assert HTTP_ONLY_STATES <= BRAZILIAN_STATES
+    assert {"AL", "ES", "MT", "PB", "PE", "PI", "PR", "RO"}.isdisjoint(over_http)

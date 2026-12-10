@@ -11,9 +11,10 @@ from app.core.middleware.rbac import require_role
 from app.db.session import async_session_factory, engine as tenant_engine
 from app.db.postgres.models import Tenant, User
 from app.db.repository import BaseRepository
-from app.presentation.http.test_s1_06_router import get_db_session_mock
-from app.presentation.http.test_s1_05_router import router as rbac_test_router
-from app.presentation.http.test_s1_06_router import router as tenant_test_router
+from credly_test_support.tenant_lookup import seed_tenant_ids
+from credly_test_support.tenant_router import get_db_session_mock
+from credly_test_support.rbac_router import router as rbac_test_router
+from credly_test_support.tenant_router import router as tenant_test_router
 
 # ============================================================================
 # ENDPOINTS DUMMY PARA TESTES ISOLADOS (Cenários 7 e 8)
@@ -52,13 +53,8 @@ TENANT_B = ""
 
 
 async def load_seed_tenant_ids() -> tuple[str, str]:
-    async with async_session_factory() as session:
-        result = await session.execute(
-            select(Tenant.id, Tenant.cnpj).where(
-                Tenant.cnpj.in_(("11111111111111", "22222222222222"))
-            )
-        )
-        tenant_ids = {cnpj: str(tenant_id) for tenant_id, cnpj in result}
+    # `tenant` tem RLS: o seed é achado pelo caminho explícito de super admin.
+    tenant_ids = await seed_tenant_ids("11111111111111", "22222222222222")
 
     assert tenant_ids.keys() >= {"11111111111111", "22222222222222"}, (
         "Execute o seed antes dos testes de isolamento."

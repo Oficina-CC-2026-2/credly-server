@@ -7,6 +7,7 @@ from decimal import Decimal
 import io
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -51,6 +52,8 @@ from app.modules.ocr.worker import (
 )
 from app.presentation.http.dependencies import get_current_user
 from app.presentation.http.trips import session as trips_session
+from fake_receipt_storage import FakeReceiptStorage, receipt_content
+from receipt_ownership_support import owned_key
 
 TENANT_A = UUID("bc715849-43e7-4ffd-9a02-f1d886be6567")
 USER_COLAB = AuthenticatedUser(
@@ -204,13 +207,13 @@ def test_preprocess_image_rejects_empty_or_invalid_inputs() -> None:
 
 
 def test_extract_text_runs_preprocessing_and_calls_tesseract() -> None:
-    sample_bytes = make_sample_receipt_image("CUPOM FISCAL R$ 85,50")
+    sample_bytes = make_sample_receipt_image("CUPOM FISCAL\nTOTAL R$ 85,50")
 
     with patch("app.modules.ocr.worker.pytesseract.image_to_string") as mock_ocr:
-        mock_ocr.return_value = "CUPOM FISCAL R$ 85,50"
+        mock_ocr.return_value = "CUPOM FISCAL\nTOTAL R$ 85,50"
         result = extract_text(sample_bytes)
 
-    assert result == "CUPOM FISCAL R$ 85,50"
+    assert result == "CUPOM FISCAL\nTOTAL R$ 85,50"
     assert mock_ocr.call_count == 1
     passed_image = mock_ocr.call_args.args[0]
     assert isinstance(passed_image, Image.Image)
@@ -226,6 +229,7 @@ async def test_creating_receipt_with_pendente_enqueues_job_in_redis_and_api_resp
     configure_ocr_worker(session_factory=session_factory, redis_client=fake_redis)
 
     app = create_app()
+    app.state.receipt_storage = FakeReceiptStorage()
     app.dependency_overrides[get_current_user] = lambda: USER_COLAB
 
     async def override_session():
@@ -234,7 +238,7 @@ async def test_creating_receipt_with_pendente_enqueues_job_in_redis_and_api_resp
 
     app.dependency_overrides[trips_session] = override_session
 
-    object_key = f"{TENANT_A}/receipts/{uuid4()}.jpg"
+    object_key = owned_key(app, USER_COLAB)  # chave emitida para o colaborador (receipt_ownership.py)
     with patch.object(process_receipt_ocr, "delay") as mock_delay:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
@@ -310,7 +314,7 @@ async def test_worker_downloads_image_runs_llm_and_persists_in_mongo_and_sql(
         expense_id = expense.id
 
     mock_storage = MagicMock()
-    mock_storage.download_receipt.return_value = sample_image_bytes
+    mock_storage.fetch_verified_receipt.return_value = receipt_content(sample_image_bytes)
     fake_mongo = MemoryMongo()
     mongo_collection = MongoReceiptOcrCollection(fake_mongo)
     fake_llm = FakeLlmProvider()
@@ -324,13 +328,15 @@ async def test_worker_downloads_image_runs_llm_and_persists_in_mongo_and_sql(
     )
 
     with patch("app.modules.ocr.worker.pytesseract.image_to_string") as mock_tesseract:
-        mock_tesseract.return_value = "RESTAURANTE CENTRAL\nVALOR: R$ 58,90"
+        mock_tesseract.return_value = (
+            "RESTAURANTE CENTRAL\nCNPJ 19.257.042/0001-30\nEMISSAO 21/10/2026\nVALOR: R$ 58,90"
+        )
         result = process_receipt_ocr(str(receipt_id), str(TENANT_A))
 
     assert result["receipt_id"] == str(receipt_id)
     assert result["ocr_status"] == "concluido"
     assert result["source"] == "ocr"
-    mock_storage.download_receipt.assert_called_once_with(TENANT_A, object_key)
+    mock_storage.fetch_verified_receipt.assert_called_once_with(TENANT_A, object_key)
     assert mock_tesseract.call_count == 1
 
     async with session_factory() as db:
@@ -388,7 +394,7 @@ async def test_worker_processes_receipt_via_nfce_sefaz_portal(
         expense_id = expense.id
 
     mock_storage = MagicMock()
-    mock_storage.download_receipt.return_value = sample_image_bytes
+    mock_storage.fetch_verified_receipt.return_value = receipt_content(sample_image_bytes)
     fake_mongo = MemoryMongo()
     mongo_collection = MongoReceiptOcrCollection(fake_mongo)
 
@@ -469,7 +475,7 @@ async def test_worker_retries_on_failure_and_sets_ocr_status_falhou_after_3_atte
         receipt_id = receipt.id
 
     mock_storage = MagicMock()
-    mock_storage.download_receipt.side_effect = RuntimeError("Falha de rede no Object Storage")
+    mock_storage.fetch_verified_receipt.side_effect = RuntimeError("Falha de rede no Object Storage")
     configure_ocr_worker(session_factory=session_factory, storage=mock_storage)
 
     with pytest.raises((Retry, RuntimeError)):
@@ -497,7 +503,7 @@ async def test_worker_retries_on_failure_and_sets_ocr_status_falhou_after_3_atte
         assert r3.ocr_status == ReceiptOcrStatus.falhou
         assert r3.ocr_status.value == "falhou"
 
-    assert mock_storage.download_receipt.call_count == 3
+    assert mock_storage.fetch_verified_receipt.call_count == 3
     await engine.dispose()
 
 
@@ -543,7 +549,7 @@ async def test_lgpd_never_logs_extracted_text_cpf_name_or_image_bytes(
         receipt_id = receipt.id
 
     mock_storage = MagicMock()
-    mock_storage.download_receipt.return_value = sample_image_bytes
+    mock_storage.fetch_verified_receipt.return_value = receipt_content(sample_image_bytes)
     fake_mongo = MemoryMongo()
     mongo_collection = MongoReceiptOcrCollection(fake_mongo)
     fake_llm = FakeLlmProvider({
@@ -586,7 +592,8 @@ def test_docker_compose_and_dockerfile_configure_redis_worker_and_tesseract() ->
 
     assert "redis:" in compose
     assert "worker:" in compose
-    assert "celery -A app.modules.ocr.worker:celery_app worker" in compose
+    # `--quiet` desliga o banner textual do Celery; fora de development toda linha precisa ser JSON.
+    assert "celery --quiet -A app.modules.ocr.worker:celery_app worker" in compose
     assert "tesseract-ocr" in dockerfile
     assert "tesseract-ocr-por" in dockerfile
     assert celery_app.main == "credly_ocr"

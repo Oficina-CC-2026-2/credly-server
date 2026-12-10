@@ -40,7 +40,7 @@ def test_valid_extraction_maps_category_id_and_masks_cpf_before_llm():
     use_case = ExtractReceiptOcrUseCase(llm_provider=provider)
 
     result = use_case.execute(
-        raw_ocr_text="CNPJ 45.997.418/0001-53 CPF 529.982.247-25 TOTAL 148,90",
+        raw_ocr_text="CNPJ 45.997.418/0001-53 EMISSAO 08/11/2026 CPF 529.982.247-25 TOTAL 148,90",
         available_categories=CATEGORIES,
         typed_amount=148.90,
     )
@@ -66,13 +66,14 @@ def test_invalid_cnpj_and_amount_divergence_force_review():
     use_case = ExtractReceiptOcrUseCase(llm_provider=_MockLLMProvider(llm_response))
 
     result = use_case.execute(
-        raw_ocr_text="TOTAL 100,00",
+        raw_ocr_text="CNPJ 45.997.418/0001-50 EMISSAO 08/11/2026 TOTAL 100,00",
         available_categories=CATEGORIES,
         typed_amount=150.00,
     )
 
     assert result.ocr_status == OcrStatus.REVISAR.value
     assert "cnpj_invalido_digito_verificador" in result.alerts
+    assert result.issuer_cnpj is None  # CNPJ que não fecha o dígito verificador não é aceito
     assert "divergencia_valor_digitado" in result.alerts
 
 

@@ -30,6 +30,7 @@ from app.presentation.http.policies import (
     get_policy_repository,
     router,
 )
+from app.domain.clock import today_sao_paulo
 
 TENANT_ID = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 ADMIN_USER_ID = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
@@ -74,7 +75,7 @@ def test_audit_log_on_policy_creation():
                 {
                     "nome": "Política Inicial",
                     "versao": 1,
-                    "vigente_desde": date.today(),
+                    "vigente_desde": today_sao_paulo(),
                     "ativa": True,
                 },
             )
@@ -306,7 +307,7 @@ def test_rule_mutations_generate_audit_logs():
                 tenant_id=tenant.id,
                 nome="Policy",
                 versao=1,
-                vigente_desde=date.today(),
+                vigente_desde=today_sao_paulo(),
                 ativa=False,
             )
             session.add(policy)
@@ -357,7 +358,7 @@ def test_active_policy_deactivation_is_real_and_audited():
             await session.flush()
             policy = ReimbursementPolicy(
                 tenant_id=tenant.id, nome="Active", versao=1,
-                vigente_desde=date.today(), ativa=True,
+                vigente_desde=today_sao_paulo(), ativa=True,
             )
             session.add(policy)
             await session.commit()

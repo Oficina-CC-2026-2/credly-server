@@ -60,6 +60,7 @@ async def environment():
         token_service, denylist, SqlAlchemyUserSessionRepository(sessions)
     )
     app.state.logout_use_case = Logout(token_service, denylist)
+    app.state.token_denylist = denylist
     app.state.get_me_use_case = GetMe(SqlAlchemyUserByIdRepository(sessions))
 
     async with httpx.AsyncClient(
@@ -88,10 +89,157 @@ def test_valid_refresh_returns_new_access_token():
             assert resp.status_code == 200
             body = resp.json()
             assert "access_token" in body
+            assert body["refresh_token"] != tokens["refresh_token"]
             assert body["token_type"] == "bearer"
             # New access token must be usable on /auth/me
             me = await client.get("/auth/me", headers={"Authorization": f"Bearer {body['access_token']}"})
             assert me.status_code == 200
+
+    asyncio.run(scenario())
+
+
+def test_reusing_rotated_refresh_revokes_the_whole_session_family():
+    async def scenario():
+        async with environment() as (client, *_):
+            tokens = await do_login(client)
+            rotated = await client.post(
+                "/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+            )
+            assert rotated.status_code == 200
+            new_refresh = rotated.json()["refresh_token"]
+
+            assert (await client.post(
+                "/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+            )).status_code == 401
+            assert (await client.post(
+                "/auth/refresh", json={"refresh_token": new_refresh}
+            )).status_code == 401
+
+    asyncio.run(scenario())
+
+
+def bearer(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def refresh(client, token: str):
+    return await client.post("/auth/refresh", json={"refresh_token": token})
+
+
+def test_each_refresh_rotates_and_only_the_newest_token_works():
+    async def scenario():
+        async with environment() as (client, *_):
+            tokens = await do_login(client)
+            first = (await refresh(client, tokens["refresh_token"])).json()
+            second = await refresh(client, first["refresh_token"])
+            assert second.status_code == 200
+            assert second.json()["refresh_token"] not in (tokens["refresh_token"], first["refresh_token"])
+            # Os access tokens emitidos antes da rotação continuam valendo até expirarem.
+            assert (await client.get("/auth/me", headers=bearer(first["access_token"]))).status_code == 200
+            assert (await client.get("/auth/me", headers=bearer(second.json()["access_token"]))).status_code == 200
+
+    asyncio.run(scenario())
+
+
+def test_reuse_detection_also_revokes_the_access_tokens_of_the_session():
+    async def scenario():
+        async with environment() as (client, *_):
+            tokens = await do_login(client)
+            rotated = (await refresh(client, tokens["refresh_token"])).json()
+            assert (await client.get("/auth/me", headers=bearer(rotated["access_token"]))).status_code == 200
+
+            # Alguém reapresenta o refresh token antigo (cópia/replay): derruba a sessão toda.
+            assert (await refresh(client, tokens["refresh_token"])).status_code == 401
+            for access in (tokens["access_token"], rotated["access_token"]):
+                assert (await client.get("/auth/me", headers=bearer(access))).status_code == 401
+            assert (await refresh(client, rotated["refresh_token"])).status_code == 401
+
+    asyncio.run(scenario())
+
+
+def test_reuse_or_logout_of_one_session_leaves_the_others_alone():
+    async def scenario():
+        async with environment() as (client, *_):
+            phone, laptop = await do_login(client), await do_login(client)
+            assert (await client.post("/auth/logout", json={"refresh_token": phone["refresh_token"]})).status_code == 204
+            assert (await client.get("/auth/me", headers=bearer(phone["access_token"]))).status_code == 401
+            assert (await client.get("/auth/me", headers=bearer(laptop["access_token"]))).status_code == 200
+            assert (await refresh(client, laptop["refresh_token"])).status_code == 200
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_refreshes_with_the_same_token_rotate_only_once():
+    async def scenario():
+        async with environment() as (client, *_):
+            tokens = await do_login(client)
+            responses = await asyncio.gather(
+                *(refresh(client, tokens["refresh_token"]) for _ in range(6))
+            )
+            assert sorted(r.status_code for r in responses) == [200] + [401] * 5
+
+    asyncio.run(scenario())
+
+
+def test_refresh_token_revoked_by_the_old_jti_denylist_stays_revoked():
+    """Logout feito antes da rotação gravava só o jti; esses tokens não podem voltar a valer."""
+    async def scenario():
+        async with environment() as (client, _, redis, _):
+            tokens = await do_login(client)
+            import jwt
+            jti = jwt.decode(tokens["refresh_token"], options={"verify_signature": False})["jti"]
+            await redis.setex(f"auth:denylist:{jti}", 600, "1")
+            assert (await refresh(client, tokens["refresh_token"])).status_code == 401
+
+    asyncio.run(scenario())
+
+
+def test_refresh_token_issued_before_session_ids_still_works_and_is_upgraded():
+    async def scenario():
+        import time, jwt
+        async with environment() as (client, _, __, user):
+            now = int(time.time())
+            legacy = jwt.encode({
+                "sub": str(user.id), "tenant_id": str(user.tenant_id), "role": "colaborador",
+                "type": "refresh", "iat": now, "exp": now + 600, "iss": "costly",
+                "aud": "costly-api", "jti": str(uuid4()), "tv": 0,
+            }, SECRET, algorithm="HS256")
+            rotated = await refresh(client, legacy)
+            assert rotated.status_code == 200
+            claims = jwt.decode(rotated.json()["refresh_token"], SECRET, algorithms=["HS256"],
+                                audience="costly-api", issuer="costly")
+            assert claims["sid"]
+            assert (await refresh(client, legacy)).status_code == 401
+
+    asyncio.run(scenario())
+
+
+def test_rejected_refresh_does_not_burn_the_token():
+    """Usuário desativado é recusado antes de consumir: o token não vira 'reuso' depois."""
+    async def scenario():
+        async with environment() as (client, app, redis, user):
+            tokens = await do_login(client)
+            async with app.state.sessions() as session:
+                stored = await session.scalar(select(User))
+                stored.is_active = False
+                await session.commit()
+            assert (await refresh(client, tokens["refresh_token"])).status_code == 401
+            assert not await redis.keys("auth:session:*")
+            assert not await redis.keys("auth:denylist:*")
+
+    asyncio.run(scenario())
+
+
+def test_session_denylist_outage_fails_closed_on_authenticated_routes():
+    async def scenario():
+        from unittest.mock import patch
+        from redis.exceptions import ConnectionError
+        async with environment() as (client, _, redis, _):
+            tokens = await do_login(client)
+            with patch.object(redis, "exists", side_effect=ConnectionError("internal detail")):
+                response = await client.get("/auth/me", headers=bearer(tokens["access_token"]))
+            assert response.status_code == 503
+            assert response.json() == {"detail": "Autenticação indisponível"}
 
     asyncio.run(scenario())
 
@@ -135,6 +283,11 @@ def test_after_logout_refresh_token_returns_401():
             # Same refresh token must now be rejected
             resp2 = await client.post("/auth/refresh", json={"refresh_token": refresh})
             assert resp2.status_code == 401
+
+            access = await client.get(
+                "/auth/me", headers={"Authorization": f"Bearer {tokens['access_token']}"}
+            )
+            assert access.status_code == 401
 
     asyncio.run(scenario())
 

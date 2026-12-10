@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from receipt_flow_support import build_flow
 
 from app.core.object_storage import InvalidReceiptUpload, S3ReceiptStorage
 from app.domain.auth import AuthenticatedUser
@@ -138,15 +139,9 @@ def test_development_bucket_is_initialized_without_anonymous_access() -> None:
 
 @pytest.mark.anyio
 async def test_http_upload_and_read_contracts_use_authenticated_tenant(monkeypatch) -> None:
-    monkeypatch.setattr(S3ReceiptStorage, "receipt_exists", lambda *args, **kwargs: True)
-    app = create_app(Settings(jwt_secret=SECRET, database_url=None, _env_file=None))
-
-    async def collaborator() -> AuthenticatedUser:
-        return AuthenticatedUser(id=uuid4(), tenant_id=TENANT_A, role="colaborador")
-
-    app.dependency_overrides[get_current_user] = collaborator
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        upload = await client.post(
+    flow = await build_flow(monkeypatch)  # colaborador dono de um comprovante já vinculado
+    try:
+        upload = await flow.client.post(
             "/uploads/receipts",
             json={"content_type": "application/pdf", "size_bytes": 4096},
         )
@@ -155,11 +150,20 @@ async def test_http_upload_and_read_contracts_use_authenticated_tenant(monkeypat
         assert payload["object_key"].startswith(f"{TENANT_A}/receipts/")
         assert payload["expires_in"] == 300
 
-        read = await client.post(
+        # A leitura confere o dono: a chave recém-emitida ainda não tem comprovante (404);
+        # a de um comprovante do próprio colaborador responde 200.
+        flow.minio.objects[payload["object_key"]] = b"%PDF-1.7 x"
+        assert (await flow.client.post(
             "/uploads/receipts/read", json={"object_key": payload["object_key"]}
+        )).status_code == 404
+        flow.minio.objects[flow.owner_key] = b"\xff\xd8\xff\xe0 x"
+        read = await flow.client.post(
+            "/uploads/receipts/read", json={"object_key": flow.owner_key}
         )
         assert read.status_code == 200
-        assert read.json()["object_key"] == payload["object_key"]
+        assert read.json()["object_key"] == flow.owner_key
+    finally:
+        await flow.close()
 
 
 @pytest.mark.anyio
