@@ -22,3 +22,8 @@ be66650b9d510f6aa2887609887c5b2521afb912:app/presentation/http/auth.py:generic-a
 
 # JWT_SECRET_KEY de exemplo (placeholder) em um commit antigo do README.
 7011c677ed4703cebfb895600b9166e5951fe8f1:README.md:generic-api-key:112
+
+# UUID de exemplo da chave de idempotência de viagem (documentação, schema e teste).
+210e0a8f3a6f7537eff6d77bc84b4eb8dfea3b79:docs/contrato-s4-viagens-despesas.md:generic-api-key:39
+8488f8b43ca85ba02d0e4d13cbe20c0f30e8d9a4:app/presentation/http/trip_schemas.py:generic-api-key:78
+1e97ed6ea3e473a11f81b488f2987f19645e1c15:tests/test_trip_create_idempotency.py:generic-api-key:40
