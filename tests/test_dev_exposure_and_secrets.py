@@ -1,4 +1,5 @@
 """M8: segredo de exemplo só em development e portas do compose de desenvolvimento só no loopback."""
+import hashlib
 import logging
 import re
 from pathlib import Path
@@ -6,8 +7,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.infrastructure.settings import PUBLISHED_JWT_SECRETS, Settings, is_public_jwt_secret
+from app.infrastructure.settings import (
+    PUBLISHED_JWT_SECRET_SHA256,
+    Settings,
+    is_public_jwt_secret,
+)
 from app.main import create_app
+from credly_test_support.published_secrets import PUBLISHED_JWT_SECRETS
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = "k9Zq-Lw3Xr7vT1mN8bYc5dFgHjKp2sQe4uAoRiEx6W0"
@@ -70,3 +76,12 @@ def test_dev_compose_seed_requires_the_password_without_a_default():
     text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "CREDLY_SEED_PASSWORD:-123456" not in text
     assert "CREDLY_SEED_PASSWORD:?" in text
+
+
+def test_production_code_keeps_only_the_hash_of_published_secrets():
+    """O valor do segredo publicado não fica em app/; o código só reconhece o hash dele."""
+    for secret in PUBLISHED_JWT_SECRETS:
+        assert hashlib.sha256(secret.encode()).hexdigest() in PUBLISHED_JWT_SECRET_SHA256
+        assert is_public_jwt_secret(secret)
+        for path in (ROOT / "app").rglob("*.py"):
+            assert secret not in path.read_text(encoding="utf-8"), path
