@@ -167,7 +167,7 @@ async def invite_user(body: UserInviteRequest, user: Admin, service: Service):
     except UserAlreadyExists as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     except (InvalidManagedRole, InvitationConflict) as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     return UserInviteResponse(
         invitation_id=invitation.id, email=invitation.email, role=body.role,
         expires_at=invitation.expires_at,
@@ -195,7 +195,7 @@ async def update_user(user_id: UUID, body: UserUpdateRequest, user: Admin, servi
     except ManagedUserNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
     except InvalidManagedRole as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     except LastActiveAdmin as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
 
@@ -266,9 +266,9 @@ async def import_users(
         content = await file.read(MAX_CSV_BYTES + 1)
         if len(content) > MAX_CSV_BYTES:
             raise HTTPException(
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status.HTTP_413_CONTENT_TOO_LARGE,
                 "O arquivo CSV não pode exceder 2 MB",
             )
         return await service.import_csv(tenant_id(user), content)
     except (InvalidCSVHeader, EmptyCSVError) as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None

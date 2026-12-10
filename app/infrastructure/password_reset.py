@@ -21,9 +21,10 @@ def _aware(value: datetime) -> datetime:
 
 
 class SqlAlchemyPasswordResetRepository:
-    """Usa a sessão da aplicação (dona do schema), como o login: o fluxo é anônimo e
-    procura o e-mail em todos os tenants. Cada gravação ainda declara o tenant, de
-    modo que a policy RLS de ``password_reset_token`` vale também para ``api_user``.
+    """Sessão da aplicação (papel ``api_user``, sujeita ao RLS). O fluxo é anônimo e procura o
+    e-mail em todos os tenants: essa busca passa por ``credly_reset_find_targets``, função
+    SECURITY DEFINER estreita (migração u9f4a7c1d2e8). Cada gravação declara o tenant do alvo e
+    a leitura do token usa a policy por token de ``password_reset_token``.
     """
 
     def __init__(self, session: AsyncSession):
@@ -36,6 +37,14 @@ class SqlAlchemyPasswordResetRepository:
             )
 
     async def find_targets(self, email: str) -> list[ResetTarget]:
+        if self.session.get_bind().dialect.name == "postgresql":
+            result = await self.session.execute(
+                text("SELECT tenant_id, user_id, email, tenant_name "
+                     "FROM public.credly_reset_find_targets(:email)"),
+                {"email": email},
+            )
+            return [ResetTarget(tenant_id=t, user_id=u, email=e, tenant_name=n)
+                    for t, u, e, n in result.all()]
         rows = await self.session.execute(
             select(User.tenant_id, User.id, User.email, Tenant.name)
             .join(Tenant, Tenant.id == User.tenant_id)

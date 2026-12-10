@@ -1,4 +1,5 @@
 import secrets
+from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -20,6 +21,51 @@ from app.infrastructure.security import hash_password
 def _revoke_sessions(user: User) -> None:
     """Invalida access e refresh tokens já emitidos para o usuário (ver User.token_version)."""
     user.token_version = (user.token_version or 0) + 1
+
+
+def apply_user_anonymization(user: User) -> str:
+    """Troca os dados pessoais do usuário pelos valores anônimos (S6-15). Devolve o e-mail antigo.
+
+    Fonte única do que a anonimização apaga, usada pelo pedido do titular (API) e pela
+    retenção (app/modules/retention). Não faz commit nem mexe nos convites.
+    """
+    old_email = user.email
+    user.name = ANONYMIZED_NAME
+    user.email = anonymized_email(user.id)
+    user.cpf = None
+    user.phone = None
+    user.pix_key = None
+    user.pix_key_type = None
+    user.department = None
+    user.manager_id = None
+    # Senha aleatória descartada: a conta não volta a ser acessível.
+    user.hashed_password = hash_password(secrets.token_urlsafe(32))
+    _revoke_sessions(user)
+    return old_email
+
+
+def invitation_anonymization_statements(tenant_id: UUID, old_email: str, new_email: str):
+    """Os dois UPDATEs que anonimizam os convites do titular: dados pessoais e revogação dos pendentes."""
+    scrub = (
+        update(Invitation)
+        .where(
+            Invitation.tenant_id == tenant_id,
+            func.lower(Invitation.email) == old_email.lower(),
+        )
+        .values(email=new_email, name=None)
+        .execution_options(synchronize_session=False)
+    )
+    revoke = (
+        update(Invitation)
+        .where(
+            Invitation.tenant_id == tenant_id,
+            Invitation.email == new_email,
+            Invitation.status == InvitationStatus.pending,
+        )
+        .values(status=InvitationStatus.revoked)
+        .execution_options(synchronize_session=False)
+    )
+    return scrub, revoke
 
 
 class SqlAlchemyUserManagementRepository:
@@ -87,6 +133,7 @@ class SqlAlchemyUserManagementRepository:
         await self._refuse_if_last_admin(tenant_id, user_id)
         user = await self._locked(tenant_id, user_id)
         user.is_active = False
+        user.deactivated_at = datetime.now(timezone.utc)
         _revoke_sessions(user)
         await self.session.commit()
         await self.session.refresh(user)
@@ -104,40 +151,12 @@ class SqlAlchemyUserManagementRepository:
         if is_anonymized(user):
             raise UserAlreadyAnonymized("Os dados deste usuário já foram anonimizados")
 
-        old_email = user.email
-        new_email = anonymized_email(user.id)
-        user.name = ANONYMIZED_NAME
-        user.email = new_email
-        user.cpf = None
-        user.phone = None
-        user.pix_key = None
-        user.pix_key_type = None
-        user.department = None
-        user.manager_id = None
-        # Senha aleatória descartada: a conta não volta a ser acessível.
-        user.hashed_password = hash_password(secrets.token_urlsafe(32))
-        _revoke_sessions(user)
+        old_email = apply_user_anonymization(user)
 
         # Convites guardam e-mail e nome do titular.
-        result = await self.session.execute(
-            update(Invitation)
-            .where(
-                Invitation.tenant_id == tenant_id,
-                func.lower(Invitation.email) == old_email.lower(),
-            )
-            .values(email=new_email, name=None)
-            .execution_options(synchronize_session=False)
-        )
-        await self.session.execute(
-            update(Invitation)
-            .where(
-                Invitation.tenant_id == tenant_id,
-                Invitation.email == new_email,
-                Invitation.status == InvitationStatus.pending,
-            )
-            .values(status=InvitationStatus.revoked)
-            .execution_options(synchronize_session=False)
-        )
+        scrub, revoke = invitation_anonymization_statements(tenant_id, old_email, user.email)
+        result = await self.session.execute(scrub)
+        await self.session.execute(revoke)
         await self.session.flush()
         return user, result.rowcount or 0
 

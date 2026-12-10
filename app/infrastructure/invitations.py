@@ -97,11 +97,14 @@ class SqlAlchemyInvitationRepository:
                                 status=InvitationStatus.pending)
         self.session.add(invitation)
         try:
+            await self.session.flush()
+            # Relê antes do commit: o tenant vai em `set_config(..., true)`, que vale só até o
+            # fim da transação, e depois dele a policy RLS esconderia a linha recém-gravada.
+            await self.session.refresh(invitation)
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
             raise InvitationConflict("Não foi possível emitir o convite") from exc
-        await self.session.refresh(invitation)
         return invitation
 
     async def list_by_tenant(self, tenant_id: UUID) -> list[Invitation]:
@@ -135,6 +138,8 @@ class SqlAlchemyInvitationRepository:
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
         if now >= expires_at:
+            # A policy de escrita de `invitation` exige o tenant; a de leitura aceitou só o token.
+            await self._set_local("app.current_tenant", str(invitation.tenant_id))
             invitation.status = InvitationStatus.expired
             await self.session.commit()
             raise InvitationExpired("Convite expirado; solicite um reenvio")
@@ -163,9 +168,10 @@ class SqlAlchemyInvitationRepository:
             # recriá-las desfaria a desativação deliberada feita pelo admin.
             await seed_default_policy(self.session, tenant.id, tenant.name)
         try:
+            await self.session.flush()
+            await self.session.refresh(user)  # antes do commit, como em `issue`
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
             raise InvitationConflict("Já existe um usuário para este convite") from exc
-        await self.session.refresh(user)
         return user
