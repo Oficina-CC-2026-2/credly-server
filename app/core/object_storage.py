@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import hmac
+import logging
 import re
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -12,15 +13,59 @@ import urllib.request
 from uuid import UUID, uuid4
 
 
+logger = logging.getLogger("credly.receipts")
+
 ALLOWED_RECEIPT_TYPES = {
     "image/jpeg": "jpg",
     "image/png": "png",
     "application/pdf": "pdf",
 }
 
+CONTENT_MISMATCH_MESSAGE = "Conteúdo do arquivo não corresponde ao formato declarado"
+
 
 class InvalidReceiptUpload(ValueError):
     pass
+
+
+class ReceiptNotInStorage(InvalidReceiptUpload):
+    """O objeto da nota não existe no armazenamento (nunca enviado ou já apagado)."""
+
+
+def detect_receipt_mime(content: bytes) -> str | None:
+    """Tipo real do arquivo pelos magic bytes, ou None se não for JPEG, PNG nem PDF.
+
+    Olha só o início do conteúdo; a extensão da chave e o Content-Type declarado não
+    entram: quem compara é o chamador.
+    """
+    detected: str | None = None
+    try:
+        import filetype
+
+        kind = filetype.guess(content)
+        if kind is not None:
+            detected = kind.mime
+    except ImportError:
+        pass
+    if detected is None:
+        if content.startswith(b"\xff\xd8\xff"):
+            detected = "image/jpeg"
+        elif content.startswith(b"\x89PNG\r\n\x1a\n"):
+            detected = "image/png"
+        elif content.startswith(b"%PDF-"):
+            detected = "application/pdf"
+    return detected if detected in ALLOWED_RECEIPT_TYPES else None
+
+
+@dataclass(frozen=True)
+class ReceiptContent:
+    """Arquivo lido do armazenamento e já conferido (magic bytes x extensão da chave)."""
+
+    # Bytes da nota são dado pessoal: ficam fora do repr() para não vazar em logs de erro.
+    data: bytes = field(repr=False)
+    mime_type: str
+    sha256: str
+    size_bytes: int
 
 
 @dataclass(frozen=True)
@@ -196,7 +241,10 @@ class S3ReceiptStorage:
         """PUT do servidor ao armazenamento (usado pelo seed de demonstração).
 
         Mesmas regras do envio do app: só chave do próprio tenant, tipo permitido e tamanho
-        dentro do limite. Sobrescreve o objeto se já existir (PUT é idempotente).
+        dentro do limite. Aqui o servidor tem os bytes em mãos, então confere também o
+        conteúdo (magic bytes) contra o tipo declarado e contra a extensão da chave antes de
+        enviar; nada que não bata chega ao armazenamento. Sobrescreve o objeto se já existir
+        (PUT é idempotente).
         """
         self._check_own_key(tenant_id, object_key)
         normalized_type = content_type.strip().lower()
@@ -206,65 +254,142 @@ class S3ReceiptStorage:
             raise InvalidReceiptUpload(
                 f"O arquivo deve ter no máximo {self.max_size_bytes // (1024 * 1024)} MB"
             )
+        extension = object_key.rsplit(".", 1)[-1].lower()
+        if (
+            detect_receipt_mime(data) != normalized_type
+            or ALLOWED_RECEIPT_TYPES[normalized_type] != extension
+        ):
+            raise InvalidReceiptUpload(CONTENT_MISMATCH_MESSAGE)
         self._internal_request(
             "PUT", object_key, timeout, ok_statuses=(), body=data, content_type=normalized_type
         )
 
-    def download_receipt(self, tenant_id: UUID, object_key: str, timeout: float = 10.0) -> bytes:
-        expected_prefix = f"{tenant_id}/receipts/"
-        if not object_key.startswith(expected_prefix) or ".." in object_key:
+    def _internal_read(self, object_key: str, timeout: float) -> bytes:
+        """GET assinado do servidor ao armazenamento; lê no máximo ``max_size_bytes + 1`` bytes.
+
+        O byte a mais deixa o chamador distinguir "dentro do limite" de "passou do limite"
+        sem baixar um objeto gigante inteiro. 404 vira ReceiptNotInStorage; qualquer outra
+        falha vira ReceiptStorageError, sem URL nem chave na mensagem.
+        """
+        url = self._presign("GET", object_key, internal=True)
+        request = urllib.request.Request(url, method="GET")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read(self.max_size_bytes + 1)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise ReceiptNotInStorage("Nota não encontrada no armazenamento") from None
+            raise ReceiptStorageError(f"Armazenamento respondeu {exc.code} a GET") from None
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            raise ReceiptStorageError(
+                f"Armazenamento indisponível ({type(exc).__name__}) em GET"
+            ) from None
+
+    def fetch_verified_receipt(
+        self, tenant_id: UUID, object_key: str, timeout: float = 10.0
+    ) -> ReceiptContent:
+        """Lê o arquivo, confere o conteúdo e calcula o SHA-256 no servidor.
+
+        A URL pré-assinada de envio só garante o Content-Type e o tamanho que o cliente
+        declarou; o conteúdo vem do cliente. Aqui os bytes lidos são conferidos (magic
+        bytes x extensão da chave, que nasce do tipo declarado) e são esses mesmos bytes
+        que o chamador usa, sem janela entre conferir e usar. Se não bater, ou se passar
+        do tamanho máximo, o objeto é apagado do armazenamento e levanta
+        InvalidReceiptUpload (se o apagamento falhar, ReceiptStorageError: o arquivo
+        recusado não pode ficar passando por tratado).
+        """
+        self._check_own_key(tenant_id, object_key)
+        expected_extension = object_key.rsplit(".", 1)[-1].lower()
+        if expected_extension not in ALLOWED_RECEIPT_TYPES.values():
             raise InvalidReceiptUpload("Chave de nota inválida para este tenant")
-        read_url = self._presign("GET", object_key)
-        req = urllib.request.Request(read_url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            return response.read()
+        data = self._internal_read(object_key, timeout)
+        detected = detect_receipt_mime(data)
+        if (
+            len(data) > self.max_size_bytes
+            or detected is None
+            or ALLOWED_RECEIPT_TYPES[detected] != expected_extension
+        ):
+            logger.warning("Nota recusada: conteúdo não bate com o formato declarado; objeto removido")
+            self.delete_receipt(tenant_id, object_key)
+            if len(data) > self.max_size_bytes:
+                raise InvalidReceiptUpload(
+                    f"O arquivo deve ter no máximo {self.max_size_bytes // (1024 * 1024)} MB"
+                )
+            raise InvalidReceiptUpload(CONTENT_MISMATCH_MESSAGE)
+        return ReceiptContent(
+            data=data,
+            mime_type=detected,
+            sha256=hashlib.sha256(data).hexdigest(),
+            size_bytes=len(data),
+        )
+
+    def inspect_receipt(
+        self, tenant_id: UUID, object_key: str, timeout: float = 30.0
+    ) -> ReceiptContent:
+        """Mesma conferência de ``fetch_verified_receipt``, mas SEM apagar nada do armazenamento.
+
+        Serve à manutenção (preencher o SHA-256 de notas antigas): ela lê o que já está guardado
+        e nunca decide o destino do arquivo. Chave de outro tenant ou de formato desconhecido,
+        conteúdo que não bate com a extensão e arquivo acima do limite levantam
+        ``InvalidReceiptUpload`` e o objeto fica onde está; objeto ausente levanta
+        ``ReceiptNotInStorage``; falha do armazenamento, ``ReceiptStorageError``.
+        """
+        self._check_own_key(tenant_id, object_key)
+        expected_extension = object_key.rsplit(".", 1)[-1].lower()
+        if expected_extension not in ALLOWED_RECEIPT_TYPES.values():
+            raise InvalidReceiptUpload("Chave de nota inválida para este tenant")
+        data = self._internal_read(object_key, timeout)
+        if len(data) > self.max_size_bytes:
+            raise InvalidReceiptUpload(
+                f"O arquivo deve ter no máximo {self.max_size_bytes // (1024 * 1024)} MB"
+            )
+        detected = detect_receipt_mime(data)
+        if detected is None or ALLOWED_RECEIPT_TYPES[detected] != expected_extension:
+            raise InvalidReceiptUpload(CONTENT_MISMATCH_MESSAGE)
+        return ReceiptContent(
+            data=data,
+            mime_type=detected,
+            sha256=hashlib.sha256(data).hexdigest(),
+            size_bytes=len(data),
+        )
+
+    def download_receipt(self, tenant_id: UUID, object_key: str, timeout: float = 10.0) -> bytes:
+        """Bytes da nota para o OCR. Passa por ``fetch_verified_receipt``: nada que não seja
+        JPEG, PNG ou PDF de verdade chega ao OCR (nem fica no armazenamento)."""
+        return self.fetch_verified_receipt(tenant_id, object_key, timeout=timeout).data
 
     def verify_receipt_content(
         self, tenant_id: UUID, object_key: str, *, client: Any | None = None
     ) -> str:
-        """S6-01: confere o tipo REAL do arquivo enviado (magic bytes).
+        """Confere o tipo REAL do arquivo pelos 2 primeiros KB (magic bytes), sem apagar nada.
 
-        A URL pré-assinada garante tamanho e Content-Type declarados, mas não o
-        conteúdo. Chamar antes do OCR. Retorna o MIME detectado ou levanta
-        InvalidReceiptUpload.
+        Verificação barata e sem efeito colateral; devolve o MIME detectado ou levanta
+        InvalidReceiptUpload. O caminho que recusa e remove o objeto é
+        ``fetch_verified_receipt`` (usado pelo OCR e por ``POST /uploads/receipts/confirm``).
+        A chamada parte do servidor, então usa o endereço interno do armazenamento.
         """
         import httpx
 
-        read = self.create_receipt_read_url(tenant_id, object_key)  # valida tenant e formato da chave
+        self.create_receipt_read_url(tenant_id, object_key)  # valida tenant e formato da chave
         expected_extension = object_key.rsplit(".", 1)[-1].lower()
 
         http = client or httpx.Client(timeout=10)
         try:
-            response = http.get(read.url, headers={"Range": "bytes=0-2047"})
+            response = http.get(
+                self._presign("GET", object_key, internal=True), headers={"Range": "bytes=0-2047"}
+            )
         finally:
             if client is None:
                 http.close()
 
         if response.status_code not in (200, 206):
-            raise InvalidReceiptUpload("Nota não encontrada no armazenamento")
+            raise ReceiptNotInStorage("Nota não encontrada no armazenamento")
 
-        content = response.content
-        detected_mime: str | None = None
-        try:
-            import filetype
-            kind = filetype.guess(content)
-            if kind is not None:
-                detected_mime = kind.mime
-        except ImportError:
-            pass
-
-        if detected_mime is None:
-            # Fallback nativo para magic bytes padrão
-            if content.startswith(b"\xff\xd8\xff"):
-                detected_mime = "image/jpeg"
-            elif content.startswith(b"\x89PNG\r\n\x1a\n"):
-                detected_mime = "image/png"
-            elif content.startswith(b"%PDF-"):
-                detected_mime = "application/pdf"
-
-        if detected_mime is None or ALLOWED_RECEIPT_TYPES.get(detected_mime) != expected_extension:
-            raise InvalidReceiptUpload("Conteúdo do arquivo não corresponde ao formato declarado")
+        detected_mime = detect_receipt_mime(response.content)
+        if detected_mime is None or ALLOWED_RECEIPT_TYPES[detected_mime] != expected_extension:
+            raise InvalidReceiptUpload(CONTENT_MISMATCH_MESSAGE)
         return detected_mime
+
     def _presign(
         self,
         method: str,

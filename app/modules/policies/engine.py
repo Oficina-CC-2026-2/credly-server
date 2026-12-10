@@ -73,6 +73,16 @@ class AppliedRule:
     reason: str | None = None
 
 
+# Trecho do motivo da regra "comprovante obrigatório": quem precisa saber se a falta do comprovante
+# foi uma violação de política (o antifraude) reconhece o motivo por ele, sem repetir o texto.
+RECEIPT_REQUIRED_REASON = "comprovante obrigatório acima de"
+
+
+def receipt_required_in(reasons: list[str] | None) -> bool:
+    """Os motivos da avaliação de política incluem a violação "comprovante obrigatório"."""
+    return any(RECEIPT_REQUIRED_REASON in reason for reason in reasons or [])
+
+
 def _brl(value: Decimal) -> str:
     rendered = f"{value:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
     return f"R$ {rendered}"
@@ -83,7 +93,7 @@ def _rule_label(rule: RuleInput, expense: ExpenseInput) -> str:
     if rule.tipo == RuleType.categoria_nao_reembolsavel:
         return f"{name}: categoria não reembolsável"
     if rule.tipo == RuleType.comprovante_obrigatorio:
-        return f"{name}: comprovante obrigatório acima de {_brl(rule.valor)}"
+        return f"{name}: {RECEIPT_REQUIRED_REASON} {_brl(rule.valor)}"
     if rule.tipo == RuleType.limite_por_despesa:
         return f"{name}: limite por despesa de {_brl(rule.valor)}"
     if rule.tipo == RuleType.limite_por_dia:
@@ -107,7 +117,7 @@ def _check_rule(
     if rule.tipo == RuleType.comprovante_obrigatorio:
         if expense.amount > rule.valor and not expense.has_receipt:
             return (
-                f"{expense.category_name}: comprovante obrigatório acima de {_brl(rule.valor)}",
+                f"{expense.category_name}: {RECEIPT_REQUIRED_REASON} {_brl(rule.valor)}",
                 True,
             )
     elif rule.tipo == RuleType.limite_por_despesa:

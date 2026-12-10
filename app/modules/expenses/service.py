@@ -50,7 +50,7 @@ class ExpenseRegistrationService:
             raise HTTPException(status.HTTP_409_CONFLICT, "A viagem está encerrada")
         if data.expense_date < trip.start_date:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "A data da despesa é anterior ao início da viagem",
             )
 

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.postgres.models import ExpenseCategory, PolicyRule, PolicyRuleType, ReimbursementPolicy
+from app.domain.clock import today_sao_paulo
 
 STANDARD_CATEGORIES: tuple[str, ...] = (
     "Hospedagem",
@@ -89,7 +90,7 @@ async def seed_default_policy(
         return existing
 
     policy_name = f"Política Padrão - {tenant_name}" if tenant_name else "Política Padrão"
-    effective_date = vigente_desde or date.today()
+    effective_date = vigente_desde or today_sao_paulo()
 
     policy = ReimbursementPolicy(
         tenant_id=tenant_id,

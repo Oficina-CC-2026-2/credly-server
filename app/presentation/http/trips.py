@@ -3,6 +3,7 @@ import asyncio
 import logging
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from dataclasses import dataclass, field
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -45,6 +46,7 @@ from app.db.postgres.models import (
 )
 from app.db.session import async_session_factory
 from app.domain.auth import AuthenticatedUser
+from app.modules.expenses import antifraud
 from app.modules.expenses.ocr import OcrExtraction
 from app.modules.ocr.worker import enqueue_receipt_ocr
 from app.modules.expenses.policy_evaluation import revalidate_expense
@@ -56,15 +58,23 @@ from app.modules.policies.engine import (
     evaluate,
 )
 from app.presentation.http.dependencies import get_current_user
+from app.presentation.http import trip_idempotency
 from app.presentation.http.notifications import get_approval_notifier
+from app.presentation.http.receipt_ownership import require_receipt_owner
 from app.presentation.http.trip_schemas import (
     ENDPOINT_DOCS,
     CategoryTotal,
     DecidedBy,
     ExpenseCreate,
+    ExpenseAntifraudResponse,
+    ExpenseCorrectionResponse,
     ExpenseOcrCorrectionInput,
+    ExpenseOcrEvidence,
     ExpenseOcrResponse,
     ExpenseResponse,
+    ExpenseValues,
+    RiskAlert,
+    TripAntifraudSummary,
     BatchApprovalRequest,
     BatchApprovalResponse,
     BatchSkippedTrip,
@@ -182,25 +192,176 @@ def _owner_write_error(user: AuthenticatedUser, owner_id: UUID, action: str) -> 
     raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
 
+def _receipt_of(expense: Expense) -> Receipt | None:
+    return expense.__dict__.get("receipt")
+
+
+def _corrections_of(expense: Expense) -> list[ExpenseOcrCorrection]:
+    return list(expense.__dict__.get("ocr_corrections") or [])
+
+
+def _risk_alerts_of(receipt: Receipt | None, expense: Expense | None = None) -> list[dict]:
+    """Sinais de risco da despesa: os gravados na nota, a leitura que falhou e a falta de nota."""
+    if receipt is None:
+        missing = antifraud.missing_receipt_alert(expense) if expense is not None else None
+        return [missing] if missing is not None else []
+    alerts = list(receipt.risk_alerts or [])
+    if receipt.ocr_status in antifraud.UNREAD_OCR_STATUSES:
+        alerts.append(antifraud.read_failed_alert())
+    return alerts
+
+
+def _blocking_alerts_of(expense: Expense) -> list[dict]:
+    """Os sinais que exigem decisão do aprovador e tiram a viagem do lote (os informativos não)."""
+    return [
+        alert for alert in _risk_alerts_of(_receipt_of(expense), expense) if antifraud.is_blocking(alert)
+    ]
+
+
+def _requires_approver_review(expense: Expense, receipt: Receipt | None) -> bool:
+    """Despesa ainda por decidir que o aprovador precisa olhar (correção, alerta ou revisão)."""
+    if expense.status in {"aprovada", "rejeitada"}:
+        return False
+    return (
+        expense.status == "revisao_aprovador"
+        or bool(_corrections_of(expense))
+        or any(antifraud.is_blocking(alert) for alert in _risk_alerts_of(receipt, expense))
+    )
+
+
 def _expense_audit_snapshot(expense: Expense) -> dict[str, object]:
-    return {
+    snapshot: dict[str, object] = {
         "id": expense.id,
         "trip_id": expense.trip_id,
         "status": expense.status,
         "amount": expense.amount,
     }
+    # A trilha registra o que o aprovador tinha diante de si ao decidir.
+    codes = [alert.get("code") for alert in _risk_alerts_of(_receipt_of(expense), expense)]
+    if codes:
+        snapshot["alertas_antifraude"] = codes
+    if _corrections_of(expense):
+        snapshot["correcoes_manuais"] = len(_corrections_of(expense))
+    return snapshot
 
 
-def _to_expense_response(exp: Expense, receipt_override: Receipt | None = None) -> ExpenseResponse:
+@dataclass
+class AntifraudView:
+    """Nomes que o bloco antifraude mostra: quem corrigiu e as categorias envolvidas."""
+
+    authors: dict[UUID, DecidedBy] = field(default_factory=dict)
+    categories: dict[UUID, str] = field(default_factory=dict)
+
+
+async def _antifraud_view(
+    db: AsyncSession, user: AuthenticatedUser, expenses: list[Expense]
+) -> AntifraudView | None:
+    """Prepara o bloco antifraude. Colaborador não recebe (None): ele não vê os sinais de risco."""
+    if user.role == "colaborador":
+        return None
+    author_ids: set[UUID] = set()
+    category_ids: set[UUID | None] = set()
+    for expense in expenses:
+        category_ids.add(expense.category_id)
+        receipt = _receipt_of(expense)
+        if receipt is not None:
+            category_ids.add(receipt.ocr_extracted_category_id)
+        for correction in _corrections_of(expense):
+            author_ids.add(correction.corrected_by)
+            for values in (correction.before_values, correction.after_values):
+                category_ids.add(UUID(values["category_id"]))
+    authors: dict[UUID, DecidedBy] = {}
+    if author_ids:
+        rows = await db.execute(
+            select(User.id, User.name).where(
+                User.tenant_id == user.tenant_id, User.id.in_(author_ids)
+            )
+        )
+        authors = {user_id: DecidedBy(id=user_id, name=name) for user_id, name in rows.all()}
+    categories = await antifraud.category_names(db, user.tenant_id, category_ids)
+    return AntifraudView(authors=authors, categories=categories)
+
+
+def _antifraud_response(
+    exp: Expense, r: Receipt | None, view: AntifraudView
+) -> ExpenseAntifraudResponse:
+    def values(raw: dict[str, str]) -> ExpenseValues:
+        category_id = UUID(raw["category_id"])
+        return ExpenseValues(
+            amount=Decimal(raw["amount"]),
+            category_id=category_id,
+            category_name=view.categories.get(category_id),
+            expense_date=date.fromisoformat(raw["expense_date"]),
+        )
+
+    corrections = [
+        ExpenseCorrectionResponse(
+            corrected_by=view.authors.get(
+                correction.corrected_by,
+                DecidedBy(id=correction.corrected_by, name="Usuário removido"),
+            ),
+            corrected_at=correction.corrected_at,
+            before=values(correction.before_values),
+            after=values(correction.after_values),
+        )
+        for correction in _corrections_of(exp)
+    ]
+    evidence = None
+    if r is not None and any((
+        r.ocr_extracted_amount is not None,
+        r.ocr_extracted_category_id is not None,
+        r.ocr_extracted_date is not None,
+        r.issuer_cnpj is not None,
+        r.ocr_confidence is not None,
+        r.nfce_access_key is not None,
+    )):
+        evidence = ExpenseOcrEvidence(
+            source=r.ocr_source,
+            amount=r.ocr_extracted_amount,
+            category_id=r.ocr_extracted_category_id,
+            category_name=view.categories.get(r.ocr_extracted_category_id),
+            expense_date=r.ocr_extracted_date,
+            issuer_cnpj=r.issuer_cnpj,
+            confidence=r.ocr_confidence,
+            nfce_access_key=r.nfce_access_key,
+        )
+    return ExpenseAntifraudResponse(
+        requires_approver_review=_requires_approver_review(exp, r),
+        risk_alerts=[
+            RiskAlert.model_validate({**alert, "severity": antifraud.severity_of(alert)})
+            for alert in _risk_alerts_of(r, exp)
+        ],
+        ocr=evidence,
+        corrections=corrections,
+    )
+
+
+def _trip_antifraud_summary(expenses: list[Expense]) -> TripAntifraudSummary:
+    to_review = sum(1 for e in expenses if _requires_approver_review(e, _receipt_of(e)))
+    return TripAntifraudSummary(
+        requires_approver_review=to_review > 0,
+        expenses_to_review=to_review,
+        corrected_expenses=sum(1 for e in expenses if _corrections_of(e)),
+        risk_alert_count=sum(len(_blocking_alerts_of(e)) for e in expenses),
+        informational_alert_count=sum(
+            1
+            for e in expenses
+            for alert in _risk_alerts_of(_receipt_of(e), e)
+            if not antifraud.is_blocking(alert)
+        ),
+    )
+
+
+def _to_expense_response(
+    exp: Expense,
+    receipt_override: Receipt | None = None,
+    view: AntifraudView | None = None,
+) -> ExpenseResponse:
     rcpt = None
     ocr_st = None
     r = receipt_override if receipt_override is not None else exp.__dict__.get("receipt")
     if r is not None:
-        rcpt = ReceiptResponse(
-            id=r.id,
-            object_key=r.object_key,
-            ocr_status=r.ocr_status,
-        )
+        rcpt = ReceiptResponse.model_validate(r)
         ocr_st = r.ocr_status
     return ExpenseResponse(
         id=exp.id,
@@ -211,10 +372,66 @@ def _to_expense_response(exp: Expense, receipt_override: Receipt | None = None) 
         status=exp.status,
         policy_status=exp.policy_status,
         policy_reasons=exp.policy_reasons or [],
+        issuer_cnpj=exp.issuer_cnpj,
+        idempotency_key=exp.idempotency_key,
         ocr_status=ocr_st,
         receipt=rcpt,
-        idempotency_key=exp.idempotency_key,
+        antifraud=_antifraud_response(exp, r, view) if view is not None else None,
     )
+
+
+async def _reload_expense(db: AsyncSession, expense: Expense) -> Expense:
+    """Despesa atualizada do banco com a nota e as correções carregadas (para montar a resposta)."""
+    return await db.scalar(
+        select(Expense)
+        .options(selectinload(Expense.receipt), selectinload(Expense.ocr_corrections))
+        .where(Expense.id == expense.id, Expense.tenant_id == expense.tenant_id)
+        .execution_options(populate_existing=True)
+    )
+
+
+def _validate_expense_date(expense_date: date, trip_start: date) -> None:
+    if expense_date < trip_start:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Data da despesa anterior ao início da viagem",
+        )
+    if expense_date > antifraud.today_sao_paulo():
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Data da despesa não pode estar no futuro",
+        )
+
+
+async def _receipt_content_sha256(request: Request, tenant_id: UUID, object_key: str) -> str:
+    """SHA-256 da nota, lido no servidor (ver ``antifraud.receipt_content_sha256``)."""
+    try:
+        return await asyncio.to_thread(
+            antifraud.receipt_content_sha256,
+            request.app.state.receipt_storage, tenant_id, object_key,
+        )
+    except antifraud.ReceiptFileMissing as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    except antifraud.ReceiptFileRejected as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    except antifraud.ReceiptStorageDown as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from None
+
+
+DUPLICATE_RECEIPT_DETAIL = "Comprovante duplicado"
+
+
+async def _reject_duplicate_file(
+    db: AsyncSession, tenant_id: UUID, content_sha256: str, exclude_expense_id: UUID | None = None
+) -> None:
+    """Mesmo arquivo (SHA-256) já anexado a outra despesa da empresa: recusa com 409."""
+    query = select(Receipt.id).where(
+        Receipt.tenant_id == tenant_id, Receipt.content_sha256 == content_sha256
+    )
+    if exclude_expense_id is not None:
+        query = query.where(Receipt.expense_id != exclude_expense_id)
+    if await db.scalar(query.limit(1)) is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, DUPLICATE_RECEIPT_DETAIL)
 
 
 def _compute_aggregates(
@@ -339,9 +556,24 @@ async def _trip_response(db: AsyncSession, trip: Trip) -> TripResponse:
 @router.post("/trips", status_code=status.HTTP_201_CREATED, **ENDPOINT_DOCS["create_trip"])
 async def create_trip(
     body: TripCreate,
+    response: Response,
     user: TenantUser,
     db: Session,
 ) -> TripResponse:
+    key = body.idempotency_key
+
+    async def replay(existing: Trip) -> TripResponse:
+        # Mesmo corpo do 201 (TripResponse completo), com o estado atual da viagem.
+        trip_idempotency.ensure_same_request(existing, body)
+        response.status_code = status.HTTP_200_OK
+        response.headers[trip_idempotency.REPLAYED_HEADER] = "true"
+        return await _trip_response(db, existing)
+
+    if key is not None:
+        existing = await trip_idempotency.find_trip_by_key(db, user.tenant_id, user.id, key)
+        if existing is not None:
+            return await replay(existing)
+
     trip = Trip(
         id=uuid4(),
         tenant_id=user.tenant_id,
@@ -350,11 +582,24 @@ async def create_trip(
         start_date=body.start_date,
         end_date=None,
         status=TripStatus.aberta,
+        idempotency_key=key,
     )
     db.add(trip)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if key is None:
+            raise
+        # Dois envios simultâneos com a mesma chave: o outro commit venceu a restrição única.
+        existing = await trip_idempotency.find_trip_by_key(db, user.tenant_id, user.id, key)
+        if existing is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, trip_idempotency.CREATE_FAILED_DETAIL
+            ) from None
+        return await replay(existing)
     await db.refresh(trip)
-    return TripResponse.model_validate(trip)
+    return await _trip_response(db, trip)
 
 
 @router.get("/trips", status_code=status.HTTP_200_OK, **ENDPOINT_DOCS["list_trips"])
@@ -372,7 +617,7 @@ async def list_trips(
 ) -> TripListResponse:
     if from_date is not None and to_date is not None and from_date > to_date:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "`from` deve ser anterior ou igual a `to`"
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "`from` deve ser anterior ou igual a `to`"
         )
     base_filter = [Trip.tenant_id == user.tenant_id]
     if user.role not in TRIP_READ_ALL_ROLES:
@@ -433,7 +678,11 @@ async def get_trip(
     expenses = (
         await db.scalars(
             select(Expense)
-            .options(selectinload(Expense.receipt), selectinload(Expense.category))
+            .options(
+                selectinload(Expense.receipt),
+                selectinload(Expense.category),
+                selectinload(Expense.ocr_corrections),
+            )
             .where(Expense.trip_id == trip.id, Expense.tenant_id == user.tenant_id)
             .order_by(Expense.expense_date.asc(), Expense.id.asc())
         )
@@ -446,6 +695,7 @@ async def get_trip(
     cat_map = {c.id: c.name for c in all_categories}
 
     totals_by_cat, total_amount = _compute_aggregates(list(expenses), cat_map)
+    view = await _antifraud_view(db, user, list(expenses))
 
     return TripDetailResponse(
         id=trip.id,
@@ -460,9 +710,10 @@ async def get_trip(
         submitted_at=trip.submitted_at,
         decided_at=trip.decided_at,
         **_with_decider(trip, await _deciders(db, [trip])),
-        expenses=[_to_expense_response(e) for e in expenses],
+        expenses=[_to_expense_response(e, view=view) for e in expenses],
         totals_by_category=totals_by_cat,
         total=total_amount,
+        antifraud=_trip_antifraud_summary(list(expenses)) if view is not None else None,
     )
 
 
@@ -529,7 +780,7 @@ async def correct_expense_ocr(
     query = (
         select(Expense, Trip)
         .join(Expense.trip)
-        .options(selectinload(Expense.receipt))
+        .options(selectinload(Expense.receipt), selectinload(Expense.ocr_corrections))
         .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
         .with_for_update(of=(Trip, Expense))
     )
@@ -546,8 +797,7 @@ async def correct_expense_ocr(
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
     if expense.status != "revisar":
         raise HTTPException(status.HTTP_409_CONFLICT, "Despesa não está em revisão")
-    if body.expense_date < trip.start_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
+    _validate_expense_date(body.expense_date, trip.start_date)
 
     category_id = await db.scalar(
         select(ExpenseCategory.id).where(
@@ -557,7 +807,7 @@ async def correct_expense_ocr(
         )
     )
     if category_id is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Categoria inválida ou inativa")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Categoria inválida ou inativa")
 
     before = {
         "amount": str(expense.amount),
@@ -568,9 +818,15 @@ async def correct_expense_ocr(
     expense.amount = amount
     expense.category_id = category_id
     expense.expense_date = body.expense_date
-    expense.status = "validado"
+    if body.issuer_cnpj is not None:  # digitado: prevalece; a divergência com o lido vira alerta
+        expense.issuer_cnpj = body.issuer_cnpj
+    # Correção do próprio colaborador nunca valida a despesa: ela segue para o aprovador, com
+    # os valores antes e depois. Só o admin (que é quem decide) confirma direto.
+    expense.status = "validado" if user.role == "admin" else "revisao_aprovador"
     await revalidate_expense(db, expense)
-    db.add(ExpenseOcrCorrection(
+    if expense.receipt is not None:
+        await antifraud.refresh_divergence_alerts(db, expense, expense.receipt)
+    correction = ExpenseOcrCorrection(
         tenant_id=expense.tenant_id,
         expense_id=expense.id,
         corrected_by=user.id,
@@ -580,11 +836,16 @@ async def correct_expense_ocr(
             "category_id": str(expense.category_id),
             "expense_date": expense.expense_date.isoformat(),
         },
-    ))
+    )
+    expense.ocr_corrections.append(correction)
 
     receipt = expense.receipt
     await db.commit()
-    return _to_expense_response(expense, receipt_override=receipt)
+    return _to_expense_response(
+        expense,
+        receipt_override=receipt,
+        view=await _antifraud_view(db, user, [expense]),
+    )
 
 
 # =============================================================================
@@ -614,9 +875,10 @@ async def close_trip(
     if trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
 
-    end_date = body.end_date or date.today()
+    # Dia de São Paulo, não o do contêiner (UTC): às 22h de 09/12 em SP já é 10/12 em UTC.
+    end_date = body.end_date or antifraud.today_sao_paulo()
     if end_date < trip.start_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data de término anterior ao início da viagem")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Data de término anterior ao início da viagem")
 
     expenses = (
         await db.scalars(
@@ -793,11 +1055,27 @@ async def reopen_trip(
 # Regra única, usada na fila (filtro SQL + motivo) e na aprovação em lote.
 
 REJECTED_EXPENSE_REASON = "Há despesa rejeitada"
+UNDECIDED_FLAGGED_EXPENSE_DETAIL = (
+    "Há despesa com correção manual ou alerta antifraude sem decisão do gestor; "
+    "aprove ou rejeite cada uma antes de decidir a viagem"
+)
+
+
+CORRECTED_EXPENSE_REASON = "Há despesa com correção manual do colaborador"
+RISK_ALERT_REASON = "Há despesa com alerta antifraude"
+AWAITING_APPROVER_REASON = "Há despesa aguardando decisão explícita do gestor"
 
 
 def _noncompliance_reason(expenses: list[Expense]) -> str | None:
     if any(e.status == "rejeitada" for e in expenses):
         return REJECTED_EXPENSE_REASON
+    # Antifraude: correção manual e alerta de risco tiram a viagem do lote; só o gestor decide.
+    if any(_corrections_of(e) for e in expenses):
+        return CORRECTED_EXPENSE_REASON
+    if any(_blocking_alerts_of(e) for e in expenses):
+        return RISK_ALERT_REASON
+    if any(e.status == "revisao_aprovador" for e in expenses):
+        return AWAITING_APPROVER_REASON
     if any(_blocks_submission(e) for e in expenses):
         return "Há despesa em processamento ou revisão"
     if any(e.policy_status in ("alerta", "violacao") for e in expenses):
@@ -818,6 +1096,26 @@ def _has_noncompliant_expense():
         )
         .exists()
     )
+    has_correction = (
+        select(ExpenseOcrCorrection.id)
+        .where(
+            ExpenseOcrCorrection.expense_id == Expense.id,
+            ExpenseOcrCorrection.tenant_id == Expense.tenant_id,
+        )
+        .exists()
+    )
+    has_risk_alert = (
+        select(Receipt.id)
+        .where(
+            Receipt.expense_id == Expense.id,
+            Receipt.tenant_id == Expense.tenant_id,
+            or_(
+                func.json_array_length(Receipt.risk_alerts) > 0,
+                Receipt.ocr_status.in_(tuple(antifraud.UNREAD_OCR_STATUSES)),
+            ),
+        )
+        .exists()
+    )
     return (
         select(Expense.id)
         .where(
@@ -826,8 +1124,12 @@ def _has_noncompliant_expense():
             or_(
                 Expense.policy_status.is_(None),
                 Expense.policy_status != "conforme",
-                Expense.status.in_(("rejeitada", "revisar", "processando")),
+                Expense.status.in_((
+                    "rejeitada", "revisar", "processando", "revisao_aprovador"
+                )),
                 ocr_running,
+                has_correction,
+                has_risk_alert,
             ),
         )
         .exists()
@@ -843,7 +1145,10 @@ async def _expenses_by_trip(
     expenses = (
         await db.scalars(
             select(Expense)
-            .options(selectinload(Expense.receipt))
+            .options(
+                selectinload(Expense.receipt),
+                selectinload(Expense.ocr_corrections),
+            )
             .where(Expense.tenant_id == tenant_id, Expense.trip_id.in_(trip_ids))
         )
     ).all()
@@ -861,7 +1166,8 @@ async def _expenses_by_trip(
     "O tenant vem do token e as viagens do próprio aprovador ficam de fora, "
     "porque ninguém aprova a própria viagem. Cada item informa se a viagem é "
     "`compliant` (apta à aprovação em lote); `compliant_only=true` filtra só essas. "
-    "Apenas `admin`.",
+    "Viagem com despesa corrigida pelo colaborador ou com alerta antifraude nunca é "
+    "`compliant`; `antifraud` resume os sinais de risco da viagem. Apenas `admin`.",
 )
 async def list_pending_approvals(
     user: Approver,
@@ -898,6 +1204,7 @@ async def list_pending_approvals(
             total=sum((e.amount for e in trip_expenses), Decimal("0.00")),
             compliant=reason is None,
             noncompliance_reason=reason,
+            antifraud=_trip_antifraud_summary(trip_expenses),
         ))
     return PendingTripListResponse(items=items, page=page, page_size=page_size, total=total)
 
@@ -1000,17 +1307,27 @@ async def _apply_trip_decision(
 
 
 async def _refuse_trip_with_rejected_expense(trip: Trip, db: AsyncSession) -> None:
-    """Aprovação individual com a mesma regra da aprovação em lote para despesa rejeitada (409)."""
-    rejected = await db.scalar(
-        select(func.count(Expense.id)).where(
-            Expense.trip_id == trip.id,
-            Expense.tenant_id == trip.tenant_id,
-            Expense.status == "rejeitada",
+    """Aprovação individual da viagem. Mesma regra do lote para despesa rejeitada (409) e, além
+    dela, exige decisão por despesa (aprovar ou rejeitar) quando há correção manual ou alerta."""
+    expenses = (
+        await db.scalars(
+            select(Expense)
+            .options(
+                selectinload(Expense.receipt),
+                selectinload(Expense.ocr_corrections),
+            )
+            .where(
+                Expense.trip_id == trip.id,
+                Expense.tenant_id == trip.tenant_id,
+            )
         )
-    )
-    if rejected:
+    ).all()
+    if any(expense.status == "rejeitada" for expense in expenses):
         await db.rollback()  # libera o lock da viagem
         raise HTTPException(status.HTTP_409_CONFLICT, REJECTED_EXPENSE_REASON)
+    if any(_requires_approver_review(e, _receipt_of(e)) for e in expenses):
+        await db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, UNDECIDED_FLAGGED_EXPENSE_DETAIL)
 
 
 async def _decide_trip(
@@ -1049,7 +1366,9 @@ async def _decide_trip(
     summary="Aprovar viagem",
     description="Apenas `admin`, que não decide a própria viagem. `409` se a viagem não "
     "está em `aguardando_aprovacao` ou se tem despesa rejeitada (mesma regra da aprovação em "
-    "lote: `Há despesa rejeitada`); nesse caso rejeite a viagem para o colaborador corrigi-la.",
+    "lote: `Há despesa rejeitada`); nesse caso rejeite a viagem para o colaborador corrigi-la. "
+    "Também `409` enquanto houver despesa com correção manual ou alerta antifraude sem decisão: "
+    "aprove ou rejeite cada uma (`/expenses/{id}/approve` ou `/reject`) e só então decida a viagem.",
     responses={
         403: {"description": "Não é admin do tenant ou é a própria viagem do gestor"},
         404: {"description": "Viagem não existe neste tenant"},
@@ -1075,8 +1394,9 @@ async def approve_trip(
     status_code=status.HTTP_200_OK,
     summary="Aprovar viagens em lote",
     description="Aprova de uma vez até 50 viagens selecionadas no Kanban. Só entram "
-    "viagens do tenant em `aguardando_aprovacao`, de outro usuário e conformes; as demais "
-    "voltam em `skipped` com o motivo, sem impedir as outras. Cada aprovação gera sua "
+    "viagens do tenant em `aguardando_aprovacao`, de outro usuário e conformes (viagem com "
+    "despesa corrigida pelo colaborador ou com alerta antifraude é ignorada, nunca aprovada "
+    "em lote); as demais voltam em `skipped` com o motivo, sem impedir as outras. Cada aprovação gera sua "
     "auditoria (com o mesmo `batch_id`) e a notificação ao dono. Se a auditoria falhar, "
     "nada é aprovado (`503`). Apenas `admin`.",
 )
@@ -1174,7 +1494,11 @@ async def _expense_for_decision(
 ) -> Expense:
     expense = await db.scalar(
         select(Expense)
-        .options(selectinload(Expense.trip), selectinload(Expense.receipt))
+        .options(
+            selectinload(Expense.trip),
+            selectinload(Expense.receipt),
+            selectinload(Expense.ocr_corrections),
+        )
         .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
         .with_for_update()
     )
@@ -1244,7 +1568,8 @@ async def _decide_expense(
             approved=decision == "aprovada",
             reason=reason,
         )
-    return _to_expense_response(expense)
+    decided = await _reload_expense(db, expense)
+    return _to_expense_response(decided, view=await _antifraud_view(db, user, [decided]))
 
 
 @router.post(
@@ -1354,6 +1679,7 @@ async def _evaluate_policy(
 async def create_expense(
     trip_id: UUID,
     body: ExpenseCreate,
+    request: Request,
     response: Response,
     user: TenantUser,
     db: Session,
@@ -1366,6 +1692,7 @@ async def create_expense(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Viagem não encontrada")
 
     _owner_write_error(user, trip.user_id, "adicionar despesas")
+    trip_pk = trip.id  # depois de um rollback o objeto expira e não pode mais ser lido aqui
 
     async def existing_idempotent_expense() -> Expense | None:
         return await db.scalar(
@@ -1373,7 +1700,7 @@ async def create_expense(
             .options(selectinload(Expense.receipt))
             .where(
                 Expense.tenant_id == user.tenant_id,
-                Expense.trip_id == trip.id,
+                Expense.trip_id == trip_pk,
                 Expense.idempotency_key == operation_key,
             )
         )
@@ -1387,8 +1714,7 @@ async def create_expense(
     if trip.status != TripStatus.aberta:
         raise HTTPException(status.HTTP_409_CONFLICT, "Viagem encerrada")
 
-    if body.expense_date < trip.start_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
+    _validate_expense_date(body.expense_date, trip.start_date)
 
     category = await db.scalar(
         select(ExpenseCategory).where(
@@ -1398,19 +1724,26 @@ async def create_expense(
         )
     )
     if category is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Categoria inválida ou inativa")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Categoria inválida ou inativa")
 
     has_receipt = bool(body.object_key)
+    content_sha256 = None
     if body.object_key:
         expected_prefix = f"{user.tenant_id}/receipts/"
         if not body.object_key.startswith(expected_prefix):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Chave da nota não pertence ao tenant")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Chave da nota não pertence ao tenant")
+        require_receipt_owner(request, user, body.object_key)
 
         existing_receipt = await db.scalar(
             select(Receipt).where(Receipt.tenant_id == user.tenant_id, Receipt.object_key == body.object_key)
         )
         if existing_receipt is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, "Comprovante já vinculado a outra despesa")
+
+        # Antifraude: o mesmo arquivo (conteúdo) não vira duas despesas da empresa, mesmo com
+        # outra object_key, em outra viagem ou de outro colaborador.
+        content_sha256 = await _receipt_content_sha256(request, user.tenant_id, body.object_key)
+        await _reject_duplicate_file(db, user.tenant_id, content_sha256)
 
     policy_status, policy_reasons = await _evaluate_policy(
         tenant_id=user.tenant_id,
@@ -1434,6 +1767,7 @@ async def create_expense(
         has_receipt=has_receipt,
         policy_status=policy_status,
         policy_reasons=policy_reasons,
+        issuer_cnpj=body.issuer_cnpj,
         idempotency_key=operation_key,
     )
     db.add(expense)
@@ -1446,6 +1780,7 @@ async def create_expense(
             expense_id=expense.id,
             object_key=body.object_key,
             ocr_status=ReceiptOcrStatus.pendente,
+            content_sha256=content_sha256,
         )
         db.add(receipt)
 
@@ -1458,6 +1793,8 @@ async def create_expense(
             response.status_code = status.HTTP_200_OK
             response.headers["Idempotency-Replayed"] = "true"
             return _to_expense_response(existing)
+        if content_sha256 is not None:  # dois envios do mesmo arquivo ao mesmo tempo
+            await _reject_duplicate_file(db, user.tenant_id, content_sha256)
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Não foi possível registrar a despesa"
         ) from exc
@@ -1469,7 +1806,9 @@ async def create_expense(
             ocr_status=receipt.ocr_status,
         )
 
-    return _to_expense_response(expense, receipt_override=receipt)
+    return _to_expense_response(
+        expense, receipt_override=receipt, view=await _antifraud_view(db, user, [expense])
+    )
 
 
 # =============================================================================
@@ -1480,12 +1819,17 @@ async def create_expense(
 async def update_expense(
     expense_id: UUID,
     body: ExpenseUpdate,
+    request: Request,
     user: TenantUser,
     db: Session,
 ) -> ExpenseResponse:
     expense = await db.scalar(
         select(Expense)
-        .options(selectinload(Expense.receipt), selectinload(Expense.trip))
+        .options(
+            selectinload(Expense.receipt),
+            selectinload(Expense.trip),
+            selectinload(Expense.ocr_corrections),
+        )
         .where(Expense.id == expense_id, Expense.tenant_id == user.tenant_id)
         .with_for_update(of=Expense)
     )
@@ -1512,28 +1856,41 @@ async def update_expense(
         )
     )
     if category is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Categoria inválida ou inativa")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Categoria inválida ou inativa")
 
     new_date = body.expense_date or expense.expense_date
     if new_date < expense.trip.start_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Data da despesa anterior ao início da viagem")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Data da despesa anterior ao início da viagem")
+    if new_date != expense.expense_date and new_date > antifraud.today_sao_paulo():
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Data da despesa não pode estar no futuro"
+        )
 
     new_amount = body.amount if body.amount is not None else expense.amount
     current_object_key = expense.receipt.object_key if expense.receipt is not None else None
-    changed = (
+    receipt_replaced = body.object_key is not None and body.object_key != current_object_key
+    issuer_cnpj_changed = body.issuer_cnpj is not None and body.issuer_cnpj != expense.issuer_cnpj
+    values_changed = (
         new_cat_id != expense.category_id
         or new_amount != expense.amount
         or new_date != expense.expense_date
-        or (
-            body.object_key is not None
-            and body.object_key != current_object_key
-        )
     )
+    changed = values_changed or receipt_replaced or issuer_cnpj_changed
+    before = {
+        "amount": str(expense.amount),
+        "category_id": str(expense.category_id),
+        "expense_date": expense.expense_date.isoformat(),
+    }
 
+    new_content_sha256 = None
     if body.object_key is not None:
         expected_prefix = f"{user.tenant_id}/receipts/"
         if not body.object_key.startswith(expected_prefix):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Chave da nota não pertence ao tenant")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Chave da nota não pertence ao tenant")
+        if receipt_replaced:
+            # Só anexa a nota quem recebeu a chave (S6-01, recomendação 2): sem isso, o colaborador B
+            # anexaria por PATCH o objeto que A enviou.
+            require_receipt_owner(request, user, body.object_key)
 
         existing_receipt = await db.scalar(
             select(Receipt).where(
@@ -1545,8 +1902,24 @@ async def update_expense(
         if existing_receipt is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, "Comprovante já vinculado a outra despesa")
 
+        if receipt_replaced:
+            new_content_sha256 = await _receipt_content_sha256(
+                request, user.tenant_id, body.object_key
+            )
+            await _reject_duplicate_file(
+                db, user.tenant_id, new_content_sha256, exclude_expense_id=expense.id
+            )
+
         if expense.receipt is not None:
             if expense.receipt.object_key != body.object_key:
+                # Nota nova: o que a anterior tinha (leitura, alertas, hash) deixa de valer.
+                await antifraud.unflag_duplicates_of(db, user.tenant_id, expense.id)
+                # O CNPJ da despesa (exportação contábil) que veio da leitura da nota anterior vai
+                # embora com ela; o que o colaborador digitou continua valendo.
+                if expense.issuer_cnpj == expense.receipt.issuer_cnpj:
+                    expense.issuer_cnpj = None
+                antifraud.reset_receipt_evidence(expense.receipt)
+                expense.receipt.content_sha256 = new_content_sha256
                 expense.receipt.object_key = body.object_key
                 expense.receipt.mongo_ref_id = None
                 expense.receipt.ocr_status = ReceiptOcrStatus.pendente
@@ -1559,6 +1932,7 @@ async def update_expense(
                 expense_id=expense.id,
                 object_key=body.object_key,
                 ocr_status=ReceiptOcrStatus.pendente,
+                content_sha256=new_content_sha256,
             )
             db.add(receipt)
             expense.receipt = receipt
@@ -1581,12 +1955,57 @@ async def update_expense(
     expense.expense_date = new_date
     expense.policy_status = policy_status
     expense.policy_reasons = policy_reasons
+    if issuer_cnpj_changed:  # digitado: prevalece; se a nota diz outro, vira o alerta divergencia_cnpj
+        expense.issuer_cnpj = body.issuer_cnpj
     if changed and expense.status in {"aprovada", "rejeitada"}:
         expense.status = "registrada"
 
+    # Mudar o valor, a categoria ou a data de uma despesa que a nota já confirmou é uma
+    # correção: fica registrada (antes e depois), reabre a revisão do aprovador e refaz as
+    # divergências com a leitura da nota. Nunca volta a "validado" sozinha.
+    receipt_now = expense.receipt
+    if (
+        values_changed
+        and not receipt_replaced
+        and receipt_now is not None
+        and receipt_now.ocr_status == ReceiptOcrStatus.concluido
+        and antifraud.has_ocr_evidence(receipt_now)
+        and expense.status != "revisar"
+    ):
+        expense.status = "revisao_aprovador"
+        await antifraud.refresh_divergence_alerts(db, expense, receipt_now)
+        expense.ocr_corrections.append(ExpenseOcrCorrection(
+            tenant_id=expense.tenant_id,
+            expense_id=expense.id,
+            corrected_by=user.id,
+            before_values=before,
+            after_values={
+                "amount": str(expense.amount),
+                "category_id": str(expense.category_id),
+                "expense_date": expense.expense_date.isoformat(),
+            },
+        ))
+
+    if (
+        issuer_cnpj_changed
+        and not receipt_replaced
+        and not values_changed
+        and receipt_now is not None
+        and antifraud.has_ocr_evidence(receipt_now)
+    ):
+        await antifraud.refresh_divergence_alerts(db, expense, receipt_now)
+
     current_receipt = expense.receipt
-    await db.commit()
-    await db.refresh(expense)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if new_content_sha256 is not None:  # mesmo arquivo anexado em paralelo
+            await _reject_duplicate_file(
+                db, user.tenant_id, new_content_sha256, exclude_expense_id=expense_id
+            )
+        raise
+    expense = await _reload_expense(db, expense)
     if body.object_key is not None and current_receipt is not None:
         enqueue_receipt_ocr(
             current_receipt.id,
@@ -1595,7 +2014,11 @@ async def update_expense(
             force=True,
         )
 
-    return _to_expense_response(expense, receipt_override=current_receipt)
+    return _to_expense_response(
+        expense,
+        receipt_override=current_receipt,
+        view=await _antifraud_view(db, user, [expense]),
+    )
 
 
 @router.delete("/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT, **ENDPOINT_DOCS["delete_expense"])
@@ -1627,6 +2050,7 @@ async def delete_expense(
     receipt_key = None
     if expense.receipt is not None:
         receipt_key = expense.receipt.object_key
+        await antifraud.unflag_duplicates_of(db, user.tenant_id, expense.id)
         await db.delete(expense.receipt)
 
     await db.delete(expense)

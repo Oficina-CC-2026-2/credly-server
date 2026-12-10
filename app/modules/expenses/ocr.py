@@ -1,5 +1,6 @@
 """Persistência de resultado OCR normalizado, chamada pelo worker (S5-03)."""
 
+import re
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -13,8 +14,10 @@ from app.core.middleware.tenant_context import tenant_context
 from app.db.mongo.collections import MongoReceiptOcrCollection, get_receipt_ocr_collection
 from app.db.postgres.models import Expense, ExpenseCategory, Receipt, ReceiptOcrStatus, Trip, TripStatus
 from app.db.session import async_session_factory
+from app.domain.cnpj import is_valid_cnpj
 from app.domain.entities.ocr_validation import OcrExtractionResult, OcrStatus
 from app.infrastructure.settings import Settings, get_settings
+from app.modules.expenses import antifraud
 from app.modules.expenses.policy_evaluation import revalidate_expense
 
 
@@ -49,6 +52,18 @@ class ReceiptOcrResult(BaseModel):
     llm_response: dict[str, JsonValue] = Field(repr=False)
     extraction: OcrExtraction
     requires_review: bool = False
+    # Evidências para o aprovador (antifraude). Sem elas o resultado continua válido; para a
+    # NFC-e lida na SEFAZ, a fonte, a chave e o CNPJ saem de ``llm_response``.
+    source: Literal["ocr", "sefaz"] | None = None
+    # CNPJ do emitente como o leitor informou (qualquer tamanho/pontuação): o que vira dado é
+    # decidido em ``_record_evidence`` (receipt: 14 dígitos; despesa, para a exportação contábil:
+    # só CNPJ com dígito verificador válido). Nunca derruba a persistência do resultado.
+    issuer_cnpj: str | None = None
+    nfce_access_key: str | None = None
+    ocr_alerts: list[str] = Field(default_factory=list)
+    # SHA-256 do arquivo que o leitor de fato processou. Quando informado e diferente do que foi
+    # registrado com a despesa, o arquivo mudou depois do envio e o aprovador é avisado.
+    content_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 async def _active_category(db: AsyncSession, tenant_id: UUID, category_id: UUID | None) -> UUID | None:
@@ -60,6 +75,23 @@ async def _active_category(db: AsyncSession, tenant_id: UUID, category_id: UUID 
             ExpenseCategory.tenant_id == tenant_id,
             ExpenseCategory.active.is_(True),
         )
+    )
+
+
+def _digits(value: object, size: int) -> str | None:
+    digits = re.sub(r"\D", "", str(value or ""))
+    return digits if len(digits) == size else None
+
+
+def _evidence_origin(result: ReceiptOcrResult) -> tuple[str, str | None, str | None]:
+    """Fonte da leitura, CNPJ do emissor e chave NFC-e, do que o chamador informou."""
+    sefaz = result.llm_response.get("fonte") == "sefaz_qrcode"
+    cnpj = result.issuer_cnpj or (result.llm_response.get("cnpj_emissor") if sefaz else None)
+    key = result.nfce_access_key or (result.llm_response.get("chave_acesso") if sefaz else None)
+    return (
+        antifraud.SOURCE_SEFAZ if sefaz else (result.source or antifraud.SOURCE_OCR),
+        _digits(cnpj, 14),
+        _digits(key, 44),
     )
 
 
@@ -122,6 +154,7 @@ async def persist_receipt_ocr(
             threshold = _confidence.validate_python(document["minimum_confidence"])
             receipt.mongo_ref_id = document["_id"]
             receipt.ocr_status = ReceiptOcrStatus.concluido
+            await _record_evidence(db, result, canonical, expense, receipt)
 
             if expense.status == "registrada":
                 category_id = await _active_category(db, result.tenant_id, canonical.category_id)
@@ -147,6 +180,61 @@ async def persist_receipt_ocr(
 
 
 
+async def _record_evidence(
+    db: AsyncSession,
+    result: ReceiptOcrResult,
+    canonical: OcrExtraction,
+    expense: Expense,
+    receipt: Receipt,
+) -> None:
+    """Guarda o que a nota diz e levanta os alertas, ANTES de o OCR sobrescrever o declarado.
+
+    A comparação usa o valor/categoria que o colaborador digitou; depois da aplicação automática
+    a despesa passa a mostrar o lido, e o digitado só sobrevive dentro do alerta.
+    """
+    source, cnpj, access_key = _evidence_origin(result)
+    # A NFC-e não traz categoria: a do resultado é só a declarada, devolvida pelo leitor.
+    read_category = (
+        None if source == antifraud.SOURCE_SEFAZ
+        else await _active_category(db, result.tenant_id, canonical.category_id)
+    )
+    receipt.ocr_source = source
+    previous_read_cnpj = receipt.issuer_cnpj
+    receipt.issuer_cnpj = cnpj
+    # A exportação contábil usa o CNPJ da despesa e só aceita CNPJ com dígito verificador válido.
+    # O que o colaborador digitou (diferente do que uma leitura anterior deixou na despesa)
+    # prevalece: a leitura fica no comprovante e a diferença vira o alerta divergencia_cnpj.
+    typed_cnpj = expense.issuer_cnpj is not None and expense.issuer_cnpj != previous_read_cnpj
+    if cnpj is not None and is_valid_cnpj(cnpj) and not typed_cnpj:
+        expense.issuer_cnpj = cnpj
+    receipt.nfce_access_key = access_key
+    receipt.ocr_extracted_amount = canonical.amount
+    receipt.ocr_extracted_category_id = read_category
+    receipt.ocr_extracted_date = canonical.expense_date
+    receipt.ocr_confidence = canonical.confidence
+    names = await antifraud.category_names(db, result.tenant_id, {expense.category_id, read_category})
+    file_alerts = []
+    if (
+        result.content_sha256 is not None
+        and receipt.content_sha256 is not None
+        and result.content_sha256 != receipt.content_sha256
+    ):
+        file_alerts.append(antifraud.file_changed_alert(receipt.content_sha256, result.content_sha256))
+    receipt.risk_alerts = file_alerts + antifraud.ocr_source_alerts(result.ocr_alerts) + antifraud.divergence_alerts(
+        declared_amount=expense.amount,
+        declared_category_id=expense.category_id,
+        declared_date=expense.expense_date,
+        read_amount=canonical.amount,
+        read_category_id=read_category,
+        read_date=canonical.expense_date,
+        source=source,
+        category_names=names,
+        declared_cnpj=expense.issuer_cnpj,
+        read_cnpj=cnpj,
+    )
+    await antifraud.flag_duplicates(db, expense, receipt)
+
+
 async def persist_extracted_receipt_ocr(
     extraction: OcrExtractionResult,
     *,
@@ -156,6 +244,7 @@ async def persist_extracted_receipt_ocr(
     settings: Settings | None = None,
     sessions: async_sessionmaker[AsyncSession] = async_session_factory,
     collection: MongoReceiptOcrCollection | None = None,
+    content_sha256: str | None = None,
 ) -> OcrPersistenceOutcome:
     """Adapta a saída S5-02, preservando a decisão de revisão por alertas críticos."""
     app_settings = settings or get_settings()
@@ -181,6 +270,11 @@ async def persist_extracted_receipt_ocr(
                 confidence=extraction.overall_confidence,
             ),
             requires_review=extraction.ocr_status != OcrStatus.VALIDADO.value,
+            source=antifraud.SOURCE_OCR,
+            issuer_cnpj=extraction.issuer_cnpj,
+            nfce_access_key=antifraud.find_access_key(extraction.sanitized_ocr_text),
+            ocr_alerts=list(extraction.alerts),
+            content_sha256=content_sha256,
         ),
         minimum_confidence=Decimal(str(app_settings.ocr_confidence_threshold)),
         sessions=sessions,
