@@ -77,6 +77,22 @@ def run_migrations_online() -> None:
         with context.begin_transaction():
             context.run_migrations()
 
+        # Senha do papel da aplicação (CREDLY_APP_DATABASE_URL), depois que as migrações criaram o
+        # papel e as grants. Só roda com a credencial do dono; sem a variável, não faz nada.
+        if settings.uses_app_database_role:
+            from app.db.app_role import provision_app_role
+
+            provision_app_role(connection, settings.app_database_url.get_secret_value())
+            connection.commit()
+
+        # Chave do contexto RLS (derivada de JWT_SECRET_KEY): regravada a cada execução, para que a
+        # rotação do segredo chegue ao banco sem nova revisão. Sem o schema do RLS (banco antes da
+        # revisão v3c7e1a9d5b2, ou depois do downgrade dela) não faz nada.
+        from app.db.rls_context import provision_rls_key
+
+        if provision_rls_key(connection, settings):
+            connection.commit()
+
 
 if context.is_offline_mode():
     run_migrations_offline()

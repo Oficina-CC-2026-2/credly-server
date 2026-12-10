@@ -174,10 +174,25 @@ async def upsert_user(
     return user
 
 
+# A política de demonstração vigora desde o primeiro dia do mês mais antigo dos dados semeados.
+# Antes ela nascia com `vigente_desde = hoje`, e qualquer despesa datada antes disso (inclusive os
+# lançamentos novos de um colaborador sobre o histórico de demonstração) dava 409 "sem política
+# vigente".
+DEMO_POLICY_START = date(DEMO_MONTHS[0][0], DEMO_MONTHS[0][1], 1)
+
+
 async def upsert_policy_seed(
     session: AsyncSession, tenant_id: UUID, tenant_name: str | None = None
 ) -> ReimbursementPolicy:
-    return await seed_default_policy(session, tenant_id, tenant_name=tenant_name)
+    policy = await seed_default_policy(
+        session, tenant_id, tenant_name=tenant_name, vigente_desde=DEMO_POLICY_START
+    )
+    # Banco semeado por uma versão anterior do seed: a política modelo (versão 1, nunca revisada por
+    # um admin) ainda vigora só a partir do dia do seed. Recua para cobrir o histórico.
+    if policy.versao == 1 and policy.vigente_desde > DEMO_POLICY_START:
+        policy.vigente_desde = DEMO_POLICY_START
+        await session.flush()
+    return policy
 
 
 # Colunas legadas `approval_status`/`closed_at`/`approved_at`: o fluxo real (close_trip e

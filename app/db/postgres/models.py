@@ -1,6 +1,6 @@
 import enum
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import List, Optional
 
@@ -20,11 +20,15 @@ from sqlalchemy import (
     Numeric,
     Date,
     event,
+    inspect,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
 from sqlalchemy.sql import func
+
+from app.db.postgres.encrypted_types import EncryptedString
+from app.infrastructure.field_encryption import get_field_cipher
 
 
 @compiles(UUID, "sqlite")
@@ -65,6 +69,13 @@ class TripStatus(str, enum.Enum):
     aguardando_aprovacao = "aguardando_aprovacao"
     aprovada = "aprovada"
     rejeitada = "rejeitada"
+
+
+class PaymentStatus(str, enum.Enum):
+    pendente = "pendente"
+    em_lote = "em_lote"
+    paga = "paga"
+    falhou = "falhou"
 
 
 class ReceiptOcrStatus(str, enum.Enum):
@@ -195,15 +206,19 @@ class User(Base):
         Enum(UserRole, name="user_role", native_enum=True), nullable=False
     )
 
-    cpf: Mapped[Optional[str]] = mapped_column(String(11), nullable=True)
-    phone: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # LGPD: CPF, telefone e chave PIX ficam cifrados no banco (AES-GCM por campo, ver
+    # EncryptedString). Para buscar ou exigir unicidade use o índice cego, nunca a coluna.
+    cpf: Mapped[Optional[str]] = mapped_column(EncryptedString("user.cpf"), nullable=True)
+    phone: Mapped[Optional[str]] = mapped_column(EncryptedString("user.phone"), nullable=True)
+    cpf_blind_index: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
     manager_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("user.id", ondelete="SET NULL"), nullable=True
     )
 
-    pix_key: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    pix_key: Mapped[Optional[str]] = mapped_column(EncryptedString("user.pix_key"), nullable=True)
+    pix_key_blind_index: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     pix_key_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
 
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
@@ -213,6 +228,8 @@ class User(Base):
     token_version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    # Quando a conta foi desativada; a retenção (app/modules/retention) conta os dias a partir daqui.
+    deactivated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -222,6 +239,8 @@ class User(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),
         UniqueConstraint("tenant_id", "id", name="uq_user_tenant_id_id"),
+        Index("ix_user_tenant_cpf_blind_index", "tenant_id", "cpf_blind_index"),
+        Index("ix_user_tenant_pix_key_blind_index", "tenant_id", "pix_key_blind_index"),
         CheckConstraint(
             "(role = 'super_admin' AND tenant_id IS NULL) OR (role != 'super_admin' AND tenant_id IS NOT NULL)",
             name="chk_user_tenant_id_by_role"
@@ -376,6 +395,13 @@ class Trip(Base):
     decided_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), nullable=True
     )
+    payment_status: Mapped[Optional[PaymentStatus]] = mapped_column(
+        Enum(PaymentStatus, name="payment_status", native_enum=True), nullable=True
+    )
+    # Chave de idempotência de POST /trips (fila offline do app): única por colaborador do tenant.
+    idempotency_key: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
 
     tenant: Mapped["Tenant"] = relationship(
         "Tenant", back_populates="trips", overlaps="trips,user"
@@ -401,6 +427,10 @@ class Trip(Base):
             "'rejeitada') AND end_date IS NOT NULL)",
             name="chk_trip_status_end_date",
         ),
+        CheckConstraint(
+            "payment_status IS NULL OR status = 'aprovada'",
+            name="chk_trip_payment_only_when_approved",
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "user_id"],
             ["user.tenant_id", "user.id"],
@@ -408,8 +438,122 @@ class Trip(Base):
             ondelete="RESTRICT",
         ),
         UniqueConstraint("tenant_id", "id", name="uq_trip_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id", "user_id", "idempotency_key", name="uq_trip_tenant_user_idempotency"
+        ),
         Index("ix_trip_tenant_user", "tenant_id", "user_id"),
         Index("ix_trip_tenant_status", "tenant_id", "status"),
+    )
+
+
+class PaymentBatch(Base):
+    __tablename__ = "payment_batch"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenant.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[PaymentStatus] = mapped_column(
+        Enum(PaymentStatus, name="payment_status", native_enum=True),
+        nullable=False,
+        default=PaymentStatus.em_lote,
+        server_default=PaymentStatus.em_lote.value,
+    )
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # `default` (relógio da aplicação, com microssegundos) além do `server_default`: a ordem
+    # "último lote da viagem" não pode empatar nem depender da resolução do relógio do banco.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    payment_reference: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    paid_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    failed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    failure_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('em_lote', 'paga', 'falhou')",
+            name="chk_payment_batch_status",
+        ),
+        CheckConstraint(
+            "(status = 'em_lote' AND paid_at IS NULL AND payment_reference IS NULL "
+            "AND paid_by_user_id IS NULL AND failed_at IS NULL AND failure_reason IS NULL) OR "
+            "(status = 'paga' AND paid_at IS NOT NULL AND payment_reference IS NOT NULL "
+            "AND paid_by_user_id IS NOT NULL AND failed_at IS NULL AND failure_reason IS NULL) OR "
+            "(status = 'falhou' AND paid_at IS NULL AND payment_reference IS NULL "
+            "AND paid_by_user_id IS NULL AND failed_at IS NOT NULL AND failure_reason IS NOT NULL)",
+            name="chk_payment_batch_settlement_fields",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "created_by_user_id"],
+            ["user.tenant_id", "user.id"],
+            name="fk_payment_batch_tenant_creator",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "paid_by_user_id"],
+            ["user.tenant_id", "user.id"],
+            name="fk_payment_batch_tenant_payer",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("tenant_id", "id", name="uq_payment_batch_tenant_id_id"),
+        Index("ix_payment_batch_tenant_created", "tenant_id", "created_at"),
+        Index("ix_payment_batch_tenant_status", "tenant_id", "status"),
+    )
+
+
+class PaymentBatchTrip(Base):
+    __tablename__ = "payment_batch_trip"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    batch_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    trip_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        CheckConstraint("amount >= 0", name="chk_payment_batch_trip_amount_non_negative"),
+        ForeignKeyConstraint(
+            ["tenant_id", "batch_id"],
+            ["payment_batch.tenant_id", "payment_batch.id"],
+            name="fk_payment_batch_trip_tenant_batch",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trip.tenant_id", "trip.id"],
+            name="fk_payment_batch_trip_tenant_trip",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            "tenant_id", "batch_id", "trip_id", name="uq_payment_batch_trip_membership"
+        ),
+        Index("ix_payment_batch_trip_tenant_batch", "tenant_id", "batch_id"),
+        Index(
+            "uq_payment_batch_trip_one_active",
+            "tenant_id",
+            "trip_id",
+            unique=True,
+            postgresql_where=text("active = true"),
+            sqlite_where=text("active = 1"),
+        ),
     )
 
 
@@ -440,6 +584,7 @@ class Expense(Base):
     idempotency_key: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), nullable=True
     )
+    issuer_cnpj: Mapped[Optional[str]] = mapped_column(String(14), nullable=True)
 
     trip: Mapped["Trip"] = relationship(
         "Trip", back_populates="expenses", overlaps="category,expenses"
@@ -450,9 +595,19 @@ class Expense(Base):
     receipt: Mapped[Optional["Receipt"]] = relationship(
         "Receipt", back_populates="expense", cascade="all, delete-orphan", uselist=False
     )
+    ocr_corrections: Mapped[List["ExpenseOcrCorrection"]] = relationship(
+        "ExpenseOcrCorrection",
+        back_populates="expense",
+        cascade="all, delete-orphan",
+        order_by="ExpenseOcrCorrection.corrected_at",
+    )
 
     __table_args__ = (
         CheckConstraint("amount > 0", name="chk_expense_amount_positive"),
+        CheckConstraint(
+            "issuer_cnpj IS NULL OR length(issuer_cnpj) = 14",
+            name="chk_expense_issuer_cnpj_length",
+        ),
         CheckConstraint(
             "policy_status IS NULL OR policy_status IN ('conforme', 'alerta', 'violacao')",
             name="chk_expense_policy_status",
@@ -491,6 +646,8 @@ class ExpenseOcrCorrection(Base):
     before_values: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
     after_values: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
 
+    expense: Mapped["Expense"] = relationship("Expense", back_populates="ocr_corrections")
+
     __table_args__ = (
         ForeignKeyConstraint(
             ["tenant_id", "expense_id"],
@@ -522,8 +679,35 @@ class Receipt(Base):
         server_default=ReceiptOcrStatus.pendente.value,
     )
     mongo_ref_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # SHA-256 (hex minúsculo) dos bytes do arquivo no armazenamento. Calculado pelo servidor
+    # ao ler o objeto (S3ReceiptStorage.fetch_verified_receipt), nunca vem do cliente.
+    # NULL = o servidor ainda não leu o arquivo. Base da detecção de nota duplicada.
+    content_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    nfce_access_key: Mapped[Optional[str]] = mapped_column(String(44), nullable=True)
+    issuer_cnpj: Mapped[Optional[str]] = mapped_column(String(14), nullable=True)
+    ocr_extracted_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 2), nullable=True)
+    ocr_extracted_category_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
+    ocr_extracted_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    ocr_confidence: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 4), nullable=True)
+    # "ocr" (Tesseract + LLM) ou "sefaz" (NFC-e lida no portal pelo QR code).
+    ocr_source: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    # Sinais de risco para o aprovador: [{"code", "message", "details"}], ver
+    # app/modules/expenses/antifraud.py. Lista vazia = nenhum alerta.
+    risk_alerts: Mapped[list[dict]] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # Controle da varredura de OCR parado: quando o estado do OCR mudou ou a nota foi
+    # reenfileirada pela última vez (nulo = desde a criação) e quantas vezes foi reenfileirada.
+    ocr_updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    ocr_requeue_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
     )
 
     expense: Mapped["Expense"] = relationship("Expense", back_populates="receipt")
@@ -537,6 +721,9 @@ class Receipt(Base):
         ),
         UniqueConstraint("tenant_id", "expense_id", name="uq_receipt_tenant_expense"),
         UniqueConstraint("tenant_id", "object_key", name="uq_receipt_tenant_object_key"),
+        UniqueConstraint(
+            "tenant_id", "content_sha256", name="uq_receipt_tenant_content_sha256"
+        ),
         CheckConstraint(
             "object_key LIKE CAST(tenant_id AS VARCHAR) || '/receipts/%' OR "
             "REPLACE(object_key, '-', '') LIKE tenant_id || '/receipts/%'",
@@ -544,6 +731,19 @@ class Receipt(Base):
         ),
         Index("ix_receipt_tenant_expense", "tenant_id", "expense_id"),
         Index("ix_receipt_tenant_ocr_status", "tenant_id", "ocr_status"),
+        Index("ix_receipt_tenant_nfce_access_key", "tenant_id", "nfce_access_key"),
+        Index(
+            "ix_receipt_tenant_fiscal_identity",
+            "tenant_id",
+            "issuer_cnpj",
+            "ocr_extracted_date",
+            "ocr_extracted_amount",
+        ),
+        Index(
+            "ix_receipt_ocr_unfinished",
+            "created_at",
+            postgresql_where=text("ocr_status IN ('pendente', 'processando')"),
+        ),
     )
 
 
@@ -599,3 +799,49 @@ class CategorySpendForecast(Base):
 def normalize_user_email(mapper, connection, target: User) -> None:
     """Persist one canonical representation for login identity."""
     target.email = target.email.strip().lower()
+
+
+def _trip_status_value(trip: Trip) -> str | None:
+    return trip.status.value if isinstance(trip.status, TripStatus) else trip.status
+
+
+@event.listens_for(Trip, "before_insert")
+def initialize_trip_payment_status_on_insert(mapper, connection, target: Trip) -> None:
+    """Viagem criada já aprovada (carga, seed) entra no ciclo financeiro como pendente."""
+    if _trip_status_value(target) == TripStatus.aprovada.value and target.payment_status is None:
+        target.payment_status = PaymentStatus.pendente
+
+
+@event.listens_for(Trip, "before_update")
+def initialize_trip_payment_status_on_approval(mapper, connection, target: Trip) -> None:
+    """A viagem entra no ciclo financeiro no instante em que é aprovada.
+
+    Só age na transição de ``status``: não lê ``payment_status`` (poderia estar descarregado) e
+    respeita quem já definiu a situação de pagamento no mesmo flush. Um UPDATE em massa, fora do
+    ORM, não passa por aqui; as rotas de pagamento tratam ``NULL`` em viagem aprovada como pendente.
+    """
+    state = inspect(target)
+    if not state.attrs.status.history.has_changes():
+        return
+    if _trip_status_value(target) != TripStatus.aprovada.value:
+        return
+    if state.attrs.payment_status.history.has_changes():
+        return
+    target.payment_status = PaymentStatus.pendente
+
+
+@event.listens_for(User, "before_insert")
+@event.listens_for(User, "before_update")
+def index_user_pii(mapper, connection, target: User) -> None:
+    """Mantém o índice cego de CPF e chave PIX igual ao valor em texto puro do objeto.
+
+    No update só recalcula o que mudou: ler uma coluna não carregada dispararia uma consulta
+    dentro do flush (e falharia numa sessão assíncrona).
+    """
+    state = inspect(target)
+    cipher = get_field_cipher()
+    for column, index_column in (("cpf", "cpf_blind_index"), ("pix_key", "pix_key_blind_index")):
+        if state.persistent and not state.attrs[column].history.has_changes():
+            continue
+        value = getattr(target, column)
+        setattr(target, index_column, cipher.blind_index(value, context=f"user.{column}") if value else None)
