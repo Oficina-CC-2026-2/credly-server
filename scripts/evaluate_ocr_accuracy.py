@@ -33,15 +33,16 @@ class _DeterministicDemoLLMProvider:
     model_name = "mock-deterministic-v1"
 
     async def complete_json(self, system_prompt: str, user_prompt: str) -> str:
-        return await self._respond(user_prompt)
+        return self._respond(user_prompt)
 
     async def generate_json(self, system_prompt: str, user_prompt: str) -> str:
-        return await self._respond(user_prompt)
+        return self._respond(user_prompt)
 
-    async def extract_json(self, system_prompt: str, user_prompt: str) -> str:
-        return await self._respond(user_prompt)
+    # O caso de uso chama o provedor de forma síncrona (como o OpenAICompatibleLLMProvider).
+    def extract_json(self, system_prompt: str, user_prompt: str) -> str:
+        return self._respond(user_prompt)
 
-    async def _respond(self, text: str) -> str:
+    def _respond(self, text: str) -> str:
         val_match = re.search(r"V[A4]L[O0]R\s+T[O0]T[A4]L\s+R\$?\s*([\d.,]+)", text)
         amount_raw = val_match.group(1) if val_match else "0.00"
         amount = float(amount_raw.replace(".", "").replace(",", "."))

@@ -3,8 +3,10 @@ from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 import unicodedata
+
+from app.domain.clock import today_sao_paulo
 
 
 class OcrStatus(str, Enum):
@@ -104,8 +106,11 @@ def validate_and_calibrate_extraction(
     latency_ms: int,
     typed_amount: Optional[float] = None,
     confidence_threshold: float = 0.85,
+    extra_alerts: Sequence[str] = (),
 ) -> OcrExtractionResult:
-    alerts: List[str] = []
+    # ``extra_alerts``: alertas já detectados antes da validação (valor que não está no texto do
+    # OCR, texto com instruções ao modelo, campos fora do esquema).
+    alerts: List[str] = list(extra_alerts)
     confidence = FieldConfidence(
         amount=_clamp_score(field_confidence.amount),
         expense_date=_clamp_score(field_confidence.expense_date),
@@ -141,16 +146,18 @@ def validate_and_calibrate_extraction(
     elif parsed_date is None:
         alerts.append("data_ausente")
         confidence.expense_date = 0.0
-    elif parsed_date > date.today():
+    elif parsed_date > today_sao_paulo():
         alerts.append("data_no_futuro")
         confidence.expense_date = min(confidence.expense_date, 0.40)
 
     # 3. Validação do CNPJ emissor (módulo 11)
+    # CNPJ que não fecha o dígito verificador não é aceito: campo vazio, com alerta (como o valor).
     clean_cnpj = re.sub(r"\D", "", issuer_cnpj) if issuer_cnpj else None
     if clean_cnpj:
         if not is_valid_cnpj(clean_cnpj):
             alerts.append("cnpj_invalido_digito_verificador")
-            confidence.issuer_cnpj = min(confidence.issuer_cnpj, 0.30)
+            confidence.issuer_cnpj = 0.0
+            clean_cnpj = None
     else:
         alerts.append("cnpj_ausente")
         confidence.issuer_cnpj = 0.0
@@ -186,6 +193,10 @@ def validate_and_calibrate_extraction(
         "divergencia_valor_digitado",
         "cnpj_invalido_digito_verificador",
         "categoria_fora_do_catalogo",
+        "valor_nao_encontrado_no_texto",
+        "cnpj_nao_encontrado_no_texto",
+        "data_nao_encontrada_no_texto",
+        "possivel_injecao_prompt",
     }
     needs_review = overall_confidence < confidence_threshold or bool(critical_alerts & set(alerts))
     status = OcrStatus.REVISAR.value if needs_review else OcrStatus.VALIDADO.value
