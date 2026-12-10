@@ -1,12 +1,56 @@
 name: Security Integration Tests (S1-08)
 
 on:
+  push:
+    branches:
+      - main
   pull_request:
     branches:
       - main
       - develop
 
+permissions:
+  contents: read
+
 jobs:
+  dependency-and-secret-scan:
+    name: Pip Audit & Gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout completo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Export locked dependencies
+        run: uv export --frozen --no-dev --no-emit-project --output-file "$RUNNER_TEMP/requirements-audit.txt"
+
+      # O export já traz tudo fixado e com hash: o pip-audit só consulta os avisos de
+      # segurança, sem resolver nem instalar nada.
+      - name: Audit Python dependencies (pip-audit)
+        run: uvx pip-audit==2.10.1 --disable-pip --no-deps --requirement "$RUNNER_TEMP/requirements-audit.txt"
+
+      # O gitleaks-action exige licença em repositório de organização; o binário
+      # oficial, fixado por versão e conferido por sha256, não. Achados antigos já
+      # revisados ficam em .gitleaksignore.
+      - name: Scan repository history for secrets (gitleaks)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          # sha256 de gitleaks_8.30.1_linux_x64.tar.gz, do gitleaks_8.30.1_checksums.txt da release.
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl --fail --silent --show-error --location \
+            --output "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum --check --strict -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" detect --source . --redact --no-banner --verbose
+
   security-tests:
     name: Run Tenant Isolation & RBAC Tests
     runs-on: ubuntu-latest
@@ -66,3 +110,67 @@ jobs:
           CREDLY_POSTGRES_DB: credly
         run: |
           uv run --no-sync pytest -q
+
+  # Antes ficava em docs/s6-02-ci.patch, só para PR em Prototipo_Final. Sem
+  # S503_REAL_DATABASES esses testes são pulados, então o isolamento por RLS e por
+  # tenant no MongoDB nunca era exercitado no CI.
+  isolation-real-databases:
+    name: Endpoint Isolation (PostgreSQL, MongoDB & Redis reais)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: credly
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: credly
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    # Sem CREDLY_ENVIRONMENT=test: fora de development a aplicação recusa subir com credencial
+    # padrão ou ausente (JWT, Mongo sem usuário, Redis sem senha), e estes serviços descartáveis
+    # não têm credencial. Os bancos são efêmeros, então o ambiente fica em development.
+    env:
+      # Dono do schema (migrations, seed e dados dos cenários) e papel da aplicação (api_user, sem
+      # BYPASSRLS), como no compose: o `alembic upgrade head` define a senha do api_user.
+      CREDLY_DATABASE_URL: postgresql+asyncpg://credly:test-password@localhost:5433/credly
+      CREDLY_APP_DATABASE_URL: postgresql+asyncpg://api_user:app-test-password@localhost:5433/credly
+      CREDLY_MONGO_URL: mongodb://localhost:27017
+      CREDLY_MONGO_DB: credly_s602
+      CREDLY_REDIS_URL: redis://localhost:6379/0
+      S503_REAL_DATABASES: "1"
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Dependencies
+        run: uv sync --locked
+
+      - name: Run Migrations (Alembic)
+        run: uv run --no-sync alembic upgrade head
+
+      - name: Seed isolated test tenants
+        run: uv run --no-sync python -m app.db.seed
+
+      - name: Run Isolation Tests
+        run: uv run --no-sync pytest -q tests/security tests/test_s6_02_endpoint_isolation.py tests/test_rls_postgres_real.py
